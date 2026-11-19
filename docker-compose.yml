@@ -1,0 +1,13 @@
+# AgentShield frontend — runs the Next.js dev server in a container on :3100.
+# The backend lives in its own repo (agent-shield-backend); start it first.
+# NEXT_PUBLIC_API_URL is fetched from the BROWSER, so it must be a host-reachable
+# address (the backend's published port), never a Docker service name.
+services:
+  frontend:
+    build:
+      context: .
+    image: agentshield-frontend:local
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8100}
+    ports:
+      - "3100:3100"
