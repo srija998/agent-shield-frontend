@@ -1,6 +1,9 @@
 import "./globals.css";
 import type { Metadata } from "next";
 import { Inter, Fredoka, Unbounded } from "next/font/google";
+import { connection } from "next/server";
+
+import { readServerConfig, runtimeConfigScript } from "./lib/runtime-config";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -23,13 +26,21 @@ export const metadata: Metadata = {
   description: "AI Reliability Testing Platform for AI Agents",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Render per request, so the config below comes from the environment the server is
+  // running in now — not from whatever was set when the image was built.
+  await connection();
+  const config = readServerConfig();
+
   return (
     <html lang="en">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: runtimeConfigScript(config) }} />
+      </head>
       <body className={`${inter.className} ${fredoka.variable} ${unbounded.variable}`}>
         {children}
       </body>

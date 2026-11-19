@@ -7,3 +7,5 @@ dist/
 .DS_Store
 *.tsbuildinfo
 .env
+# Local dev settings — real environments pass env vars instead.
+.env.development

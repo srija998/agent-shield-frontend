@@ -1,9 +1,19 @@
 // AgentShield API client — talks to the FastAPI backend.
-export const API_BASE =
-  (process.env.NEXT_PUBLIC_API_URL as string | undefined) || "http://localhost:8100";
+import { getRuntimeConfig } from "./runtime-config";
+
+/** The backend's base URL, from the API_URL env var the server was started with. */
+export function apiBase(): string {
+  const { apiUrl } = getRuntimeConfig();
+  if (!apiUrl) {
+    throw new Error(
+      "API_URL is not set: start the frontend with API_URL pointing at the AgentShield backend.",
+    );
+  }
+  return apiUrl;
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     headers: { "content-type": "application/json" },
     ...init,
   });

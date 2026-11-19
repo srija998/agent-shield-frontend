@@ -5,10 +5,9 @@
 #   3. runner  — a fresh, small image with ONLY the built server + static files, run as a
 #                non-root user. No source, no dev tools, no full node_modules.
 #
-# NEXT_PUBLIC_API_URL is read by the browser, so Next.js bakes it into the JS at BUILD
-# time — pass it as a build arg (docker-compose.yml does), not a runtime env var. It must
-# be an address the browser can reach (the backend's published port), never a Docker
-# service name.
+# Nothing environment-specific is baked in: the backend URL etc. are read from env vars
+# when the container starts (API_URL, DEFAULT_AGENT_URL, DEFAULT_AGENT_NAME — see
+# app/lib/runtime-config.ts), so one image serves every environment.
 
 # ---- 1. deps ----------------------------------------------------------------
 FROM node:20-alpine AS deps
@@ -19,9 +18,7 @@ RUN npm ci
 # ---- 2. builder -------------------------------------------------------------
 FROM node:20-alpine AS builder
 WORKDIR /app
-ARG NEXT_PUBLIC_API_URL=http://localhost:8100
-ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
-    NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
@@ -29,6 +26,7 @@ RUN npm run build
 # ---- 3. runner --------------------------------------------------------------
 FROM node:20-alpine AS runner
 WORKDIR /app
+# PORT / HOSTNAME are read by the Next.js server at start-up; override them like any env var.
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3100 \

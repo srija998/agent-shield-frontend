@@ -45,8 +45,8 @@ import {
   Workflow,
   ChevronDown,
 } from "lucide-react";
+import { getRuntimeConfig } from "../lib/runtime-config";
 import {
-  API_BASE,
   createRunGroup,
   discoverAgent,
   generateScenarios,
@@ -366,10 +366,10 @@ export default function DashboardPage() {
   // "chat" so every existing entry point that doesn't pass it behaves exactly as before.
   const [modality, setModality] = useState<"chat" | "voice">("chat");
 
-  // Prefilled to our sample RAG agent so the chat demo is one click. Left blank for
-  // voice, since there's no sample voice agent wired up yet.
-  const [agentName, setAgentName] = useState("Store Support Agent (RAG)");
-  const [endpointUrl, setEndpointUrl] = useState("http://localhost:8002/chat");
+  // Optional prefill from DEFAULT_AGENT_NAME / DEFAULT_AGENT_URL (locally: the sample RAG
+  // agent, via .env.development, so the chat demo is one click). Empty when unset.
+  const [agentName, setAgentName] = useState(() => getRuntimeConfig().defaultAgentName);
+  const [endpointUrl, setEndpointUrl] = useState(() => getRuntimeConfig().defaultAgentUrl);
   // Dry run: no endpoint — an LLM plays the agent from its system prompt, so the report
   // predicts where it would break before it is ever connected.
   const [dryRun, setDryRun] = useState(false);
