@@ -9,3 +9,13 @@ dist/
 .env
 # Local dev settings — real environments pass env vars instead.
 .env.development
+# Tests are not part of the image
+e2e/
+**/*.test.ts
+**/*.test.tsx
+vitest.config.ts
+vitest.setup.ts
+playwright.config.ts
+test-results/
+playwright-report/
+coverage/

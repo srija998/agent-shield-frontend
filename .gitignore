@@ -7,3 +7,10 @@ dist/
 *.tsbuildinfo
 next-env.d.ts
 .env
+
+# Test output
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/coverage/

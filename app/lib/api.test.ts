@@ -1,0 +1,68 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { apiBase, getInventory, probeAgent } from "./api";
+
+function setApiUrl(apiUrl: string) {
+  window.__AGENTSHIELD_CONFIG__ = { apiUrl, defaultAgentUrl: "", defaultAgentName: "" };
+}
+
+function mockFetch(status: number, body: unknown) {
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify(body), {
+      status,
+      statusText: status === 200 ? "OK" : "Error",
+      headers: { "content-type": "application/json" },
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+describe("apiBase", () => {
+  it("uses the runtime API_URL", () => {
+    setApiUrl("https://api.example.com");
+    expect(apiBase()).toBe("https://api.example.com");
+  });
+
+  it("fails loudly instead of guessing a URL when API_URL isn't set", () => {
+    expect(() => apiBase()).toThrow(/API_URL is not set/);
+  });
+});
+
+describe("requests", () => {
+  it("calls the configured backend and returns the JSON body", async () => {
+    setApiUrl("https://api.example.com");
+    const fetchMock = mockFetch(200, { customers: [] });
+
+    await expect(getInventory()).resolves.toEqual({ customers: [] });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.example.com/inventory",
+      expect.objectContaining({ headers: { "content-type": "application/json" } }),
+    );
+  });
+
+  it("sends the method it was given", async () => {
+    setApiUrl("https://api.example.com");
+    const fetchMock = mockFetch(200, { ok: true, reply: "hi" });
+
+    await probeAgent(7);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.example.com/agents/7/probe",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("surfaces the backend's error detail with the status code", async () => {
+    setApiUrl("https://api.example.com");
+    mockFetch(503, { detail: "Temporal is not reachable" });
+
+    await expect(getInventory()).rejects.toThrow("503: Temporal is not reachable");
+  });
+
+  it("stringifies a structured error detail instead of [object Object]", async () => {
+    setApiUrl("https://api.example.com");
+    mockFetch(422, { detail: { errors: ["bad flow"] } });
+
+    await expect(getInventory()).rejects.toThrow('422: {"errors":["bad flow"]}');
+  });
+});

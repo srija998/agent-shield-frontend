@@ -35,6 +35,26 @@ Nothing environment-specific is baked into the build: the server reads these whe
 
 Other scripts: `npm run build` · `npm run start` (production server on `:3100`) · `npm run lint`.
 
+## Tests
+| Command | What |
+|---------|------|
+| `npm test` | **Vitest** unit + component tests (`app/**/*.test.ts(x)`, jsdom + Testing Library). No server or backend needed. |
+| `npm run test:watch` | the same, re-running on save |
+| `npm run test:e2e` | **Playwright** browser tests (`e2e/`). Starts its own `next dev` on `:3101` with a fake backend URL and intercepts every API call — no backend needed. |
+| `npm run test:e2e:ui` | the same, in Playwright's interactive UI |
+
+First time only, install Playwright's browser: `npx playwright install chromium`.
+
+End-to-end tests are env-driven:
+- `PLAYWRIGHT_BASE_URL=http://localhost:3100` — test an already-running frontend (e.g. Docker)
+  instead of starting one. The mocked specs are skipped in this mode.
+- `E2E_LIVE=1` — also run the `@live` specs, which use the real backend that frontend points at
+  (read-only: they list agents and check `/ready`, never start a run):
+  `E2E_LIVE=1 PLAYWRIGHT_BASE_URL=http://localhost:3100 npm run test:e2e`
+- `E2E_PORT` — port for the self-started frontend (default `3101`).
+
+Tests aren't part of the Docker image (`.dockerignore`).
+
 ### Docker
 ```bash
 docker compose up --build    # http://localhost:3100

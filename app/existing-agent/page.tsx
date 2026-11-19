@@ -202,6 +202,9 @@ export default function ExistingAgent() {
                         className="sr-only"
                         checked={selected.includes(combo.id)}
                         onChange={() => toggle(combo.id)}
+                        // Keep the row's onClick from toggling it a second time (keyboard /
+                        // screen-reader activation clicks this input, and the click bubbles).
+                        onClick={(e) => e.stopPropagation()}
                         aria-label={`${combo.customer} — ${combo.agentName}`}
                       />
                     </td>
