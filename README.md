@@ -29,13 +29,19 @@ Start the backend first. `NEXT_PUBLIC_API_URL` is read by the browser, so it mus
 reachable from your machine (the backend's published port), not a Docker service name.
 
 ## Pages
+The user path is `/` → `/test` → `/start` → `/dashboard` (directly, or via `/existing-agent`).
+
 - `/` — landing page.
-- `/start` — choose how to test.
-- `/dashboard` — **Connect Your AI Agent**: endpoint, auth, Agent Knowledge, verify, generate
-  and review test cases, run.
-- `/existing-agent` — **Existing Agent Testing**: reuse a connected agent's stored test cases.
-- `/flows` — flow-based testing.
-- `/test` — run progress and the reliability report (with Explain + suggested fix for failures).
+- `/test` — pick the kind of agent to crash-test: **chat** or **voice**. Carried forward as
+  `?modality=chat|voice`.
+- `/start` — choose **Connect Your AI Agent** or **Existing Agent Testing**.
+- `/dashboard` — **Connect Your AI Agent**: endpoint, auth, Advanced settings / voice protocol,
+  Agent Knowledge, verify, generate and review test cases, run, and the reliability report
+  (with Explain + suggested fix for failures).
+- `/existing-agent` — **Existing Agent Testing**: pick saved customer-agent combinations and
+  reuse their stored test cases; hands off to `/dashboard`.
+- `/flows` — flow-based testing (opened from the dashboard): upload a flow, see its structure,
+  plan scenarios, and edit/run their scripts, including interrupt scripts.
 
 Comments in `app/lib/api.ts` that mention `backend/...` paths refer to files in the
 agent-shield-backend repo.
