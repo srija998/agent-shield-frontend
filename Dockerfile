@@ -25,6 +25,13 @@ RUN npm run build
 
 # ---- 3. runner --------------------------------------------------------------
 FROM node:20-alpine AS runner
+# Pull in Alpine security patches (openssl, musl, zlib, ...) newer than the base image,
+# and drop the package managers: the server only needs `node`, and npm's bundled
+# dependencies (tar, pacote, sigstore, ...) are where most image CVEs come from.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+           /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 # PORT / HOSTNAME are read by the Next.js server at start-up; override them like any env var.
 ENV NODE_ENV=production \
