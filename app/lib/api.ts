@@ -113,6 +113,22 @@ export interface Conversation {
   explanation?: string | null;
   suggested_fix?: string | null;
   evidence?: string | null;
+  // The source system's call id, for a conversation imported from a real call.
+  external_ref?: string | null;
+  // That call's own facts (imported_calls), when this conversation analysed a real call.
+  call?: {
+    external_id: string;
+    started_at: string | null;
+    ended_at: string | null;
+    duration_s: number | null;
+    flow: string | null;
+    flow_version: string | null;
+    direction: string | null;
+    language: string | null;
+    transport: string | null;
+    end_status: string | null;
+    disposition: string | null;
+  } | null;
   messages: Message[];
 }
 
@@ -132,6 +148,16 @@ export interface Breakdown {
   by_test_type: Record<string, { pass: number; fail: number }>;
   by_failure_category: Record<string, number>;
   performance?: Performance;
+  // Imported real calls only: failures that share a root cause, biggest first.
+  failure_groups?: FailureGroup[];
+}
+
+export interface FailureGroup {
+  title: string;
+  cause: string;
+  fix: string;
+  count: number;
+  conversation_ids: number[];
 }
 
 // ---- parallel runs: one group holds one run per selected agent ----
@@ -172,6 +198,8 @@ export interface Report {
   is_demo?: boolean;
   // Dry run: the agent was simulated, so these results are a prediction.
   simulated?: boolean;
+  // Recorded real calls imported from a call source; personal details are hidden.
+  imported?: boolean;
 }
 
 // A group report is one Report per agent, each labelled with whose agent it is.
@@ -710,4 +738,179 @@ export function generateOneScenario(
       agent_id: agentId, description, test_type: testType, assigned_fault: assignedFault,
     }),
   });
+}
+
+// ---- real-call analysis: call sources (where an agent's recorded calls live) ----
+
+// Where things are in a platform's call-log JSON — learned by POST /call-sources/detect
+// and confirmed by the tester. Paths are dot-paths ("outcome.started_at"); "" = the value itself.
+export interface CallMapping {
+  list: {
+    items: string;
+    id: string;
+    fields: Record<string, string | null>;
+  };
+  call: {
+    turns: string;
+    speaker: string;
+    text: string;
+    order: string | null;
+    agent_values: string[];
+    ignore_values: string[];
+    latency: string | null;
+    tokens: string[];
+    fields: Record<string, string | null>;
+    collected: {
+      items: string;
+      key: string;
+      value: string;
+      status: string | null;
+      attempts: string | null;
+    } | null;
+  };
+}
+
+// Where a platform's call log is: the same fields for every platform.
+export interface CallConnection {
+  base_url: string;
+  // Omit (or leave empty) to keep / use the agent's saved token.
+  token?: string;
+  list_path: string;
+  call_path: string;
+  // Extra request headers the platform needs (e.g. X-Tenant). An empty value keeps the
+  // saved value for that header; a header left out is removed.
+  headers?: Record<string, string>;
+}
+
+// A saved extra header. Secret ones (keys, cookies…) come back masked.
+export interface CallSourceHeader {
+  name: string;
+  value: string | null;
+  secret: boolean;
+  hint: string;
+}
+
+// The saved connection as the API returns it — the token itself is never sent back.
+export interface CallSource {
+  id: number;
+  agent_id: number;
+  name: string;
+  base_url: string;
+  list_path: string;
+  call_path: string;
+  mapping: CallMapping;
+  headers: CallSourceHeader[];
+  has_token: boolean;
+  token_hint: string;
+  updated_at: string;
+  // Only on GET /call-sources (the list of every connected source).
+  agent_name?: string;
+  // The agent was added only to analyse its calls (no endpoint to crash-test).
+  call_log_only?: boolean;
+}
+
+export interface CallSourceInput extends CallConnection {
+  name: string;
+  mapping: CallMapping;
+}
+
+// What format detection found, with a preview whose text is already redacted.
+export interface DetectResult {
+  ok: boolean;
+  mapping: { list: CallMapping["list"] | null; call: CallMapping["call"] | null };
+  warnings: string[];
+  speaker_values: string[];
+  list_preview: SourceCall[];
+  call_preview: {
+    id: string;
+    facts: Record<string, string | null>;
+    outcome: Record<string, string>;
+    turn_count: number;
+    agent_turns: number;
+    turns: { role: "agent" | "caller"; text: string }[];
+    fields: { key: string; value: string; status: string | null }[];
+  } | null;
+  // Path names (never values) found in the platform's JSON, to suggest in the inputs.
+  suggestions: { list: string[]; list_item: string[]; call: string[]; turn: string[] };
+}
+
+// One recorded call in the picker. Caller details are never included.
+export interface SourceCall {
+  id: string;
+  started_at: string | null;
+  ended_at: string | null;
+  flow: string | null;
+  flow_version: string | null;
+  transport: string | null;
+  status: string | null;
+  disposition: string | null;
+  language: string | null;
+  // Earlier analyses of this call for this agent (0 = never analysed).
+  times_analysed?: number;
+  last_verdict?: "pass" | "fail" | null;
+  last_severity?: "low" | "med" | "high" | null;
+  // The run whose saved report holds that latest verdict (open it; no new judging).
+  last_run_id?: number | null;
+}
+
+export function listAgents(): Promise<{ agents: Agent[] }> {
+  return req("/agents");
+}
+
+// Learn a platform's call-log layout from its own data (or a pasted example call) and
+// preview it, redacted. Pass `mapping` to just preview a corrected mapping.
+export function detectCallFormat(body: CallConnection & {
+  agent_id?: number;
+  agent_name?: string;
+  example_call?: string;
+  mapping?: CallMapping;
+}): Promise<DetectResult> {
+  return req("/call-sources/detect", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function listCallSources(): Promise<{ call_sources: CallSource[] }> {
+  return req("/call-sources");
+}
+
+// Add a NEW agent and connect its call log in one step. The connection is checked first;
+// nothing is saved if it fails.
+export function createCallAgent(body: {
+  agent_name: string;
+  description?: string;
+  modality?: "chat" | "voice";
+  source: CallSourceInput;
+  // Reference material real calls are graded against: up to 2 files, at most one flow.
+  docs?: { name: string; text: string }[];
+  flow?: { name: string; text: string } | null;
+}): Promise<{
+  agent_id: number;
+  call_source: CallSource;
+  docs: string[];
+  flow: { name: string; steps: number } | null;
+}> {
+  return req("/call-sources/agents", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function getCallSource(agentId: number): Promise<{ call_source: CallSource | null }> {
+  return req(`/agents/${agentId}/call-source`);
+}
+
+export function saveCallSource(agentId: number, body: CallSourceInput): Promise<{ call_source: CallSource }> {
+  return req(`/agents/${agentId}/call-source`, { method: "PUT", body: JSON.stringify(body) });
+}
+
+export function deleteCallSource(agentId: number): Promise<{ deleted: boolean }> {
+  return req(`/agents/${agentId}/call-source`, { method: "DELETE" });
+}
+
+export function testCallSource(agentId: number, body: CallSourceInput): Promise<{ ok: boolean; calls_seen: number }> {
+  return req(`/agents/${agentId}/call-source/test`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function listSourceCalls(agentId: number, limit?: number): Promise<{ calls: SourceCall[] }> {
+  return req(`/agents/${agentId}/call-source/calls${limit ? `?limit=${limit}` : ""}`);
+}
+
+export function importCalls(agentId: number, callIds: string[]): Promise<{ run_id: number; calls: number }> {
+  return req("/imports", { method: "POST", body: JSON.stringify({ agent_id: agentId, call_ids: callIds }) });
 }
