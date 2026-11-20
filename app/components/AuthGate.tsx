@@ -56,9 +56,9 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
             clearToken();
             window.location.assign("/login");
           }}
-          className="fixed bottom-4 right-4 z-50 inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#0B0B0F]/80 px-3 py-1.5 text-xs text-[#9CA3AF] backdrop-blur-md transition hover:border-white/25 hover:text-[#F8FAFC]"
+          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#16131C]/90 px-4 py-2 text-sm font-medium text-[#E5E7EB] shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md transition hover:border-[#A78BFA]/60 hover:text-white"
         >
-          <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+          <LogOut className="h-4 w-4" strokeWidth={1.75} />
           Sign out
         </button>
       )}
