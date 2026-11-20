@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { Inter, Fredoka, Unbounded } from "next/font/google";
 import { connection } from "next/server";
 
+import AuthGate from "./components/AuthGate";
 import { readServerConfig, runtimeConfigScript } from "./lib/runtime-config";
 
 const inter = Inter({
@@ -42,7 +43,7 @@ export default async function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: runtimeConfigScript(config) }} />
       </head>
       <body className={`${inter.className} ${fredoka.variable} ${unbounded.variable}`}>
-        {children}
+        <AuthGate>{children}</AuthGate>
       </body>
     </html>
   );

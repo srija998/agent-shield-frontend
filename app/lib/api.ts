@@ -1,4 +1,5 @@
 // AgentShield API client — talks to the FastAPI backend.
+import { clearToken, getToken, redirectToLogin } from "./auth";
 import { getRuntimeConfig } from "./runtime-config";
 
 /** The backend's base URL, from the API_URL env var the server was started with. */
@@ -13,10 +14,19 @@ export function apiBase(): string {
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = typeof window === "undefined" ? null : getToken();
   const res = await fetch(`${apiBase()}${path}`, {
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
     ...init,
   });
+  if (res.status === 401 && typeof window !== "undefined") {
+    // Token missing, revoked or wrong: forget it and go sign in again.
+    clearToken();
+    redirectToLogin();
+  }
   if (!res.ok) {
     let detail = res.statusText;
     try {
