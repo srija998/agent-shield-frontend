@@ -44,6 +44,7 @@ import {
   Mic,
   Workflow,
   ChevronDown,
+  Lock,
 } from "lucide-react";
 import { getRuntimeConfig } from "../lib/runtime-config";
 import {
@@ -53,6 +54,8 @@ import {
   getGroupReport,
   getRunGroup,
   getDemoReport,
+  getReport,
+  getRun,
   getStoredTestCases,
   getAgentFlows,
   saveTestCases,
@@ -461,6 +464,8 @@ export default function DashboardPage() {
   const [groupRuns, setGroupRuns] = useState<GroupRun[]>([]);
   const [reports, setReports] = useState<AgentReport[]>([]);
   const [report, setReport] = useState<Report | null>(null);
+  // /dashboard?run=<id>: an imported real-call run being analysed (judged / total calls).
+  const [analysis, setAnalysis] = useState<{ judged: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tickLabel, setTickLabel] = useState(0);
 
@@ -1049,6 +1054,46 @@ export default function DashboardPage() {
       getDemoReport().then(setReport).catch((e) => setError(`Couldn't load sample report: ${e.message}`));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Deep link: /dashboard?run=<id> follows one run (e.g. real calls from /analyze) until it
+  // finishes, then shows its report.
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("run");
+    const runId = raw ? Number(raw) : NaN;
+    if (!Number.isInteger(runId) || runId <= 0) return;
+    let alive = true;
+    setStep("results");
+    setReport(null);
+    setAnalysis({ judged: 0, total: 0 });
+    const poll = async () => {
+      try {
+        const r = await getRun(runId);
+        if (!alive) return;
+        setAnalysis({ judged: r.counts?.judged ?? 0, total: r.counts?.conversations ?? 0 });
+        if (r.status === "done" || r.status === "error") {
+          const rep = await getReport(runId);
+          if (!alive) return;
+          if (r.status === "error") setError("The analysis errored part-way — showing partial results.");
+          setReport(rep);
+          setAnalysis(null);
+          return;
+        }
+      } catch (e) {
+        if (!alive) return;
+        if ((e as Error).message.startsWith("404")) {
+          setError(`Run ${runId} not found.`);
+          setAnalysis(null);
+          return;
+        }
+        /* transient — keep polling */
+      }
+      if (alive) setTimeout(poll, 2000);
+    };
+    poll();
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const totalScenarios = counts?.scenarios || plannedScenarios || 8;
@@ -1993,7 +2038,16 @@ export default function DashboardPage() {
             <motion.section key="results-loading" {...fadeStep} className="mt-10 flex justify-center">
               <div className="flex w-full max-w-lg flex-col items-center gap-4 rounded-xl border border-white/12 bg-white/2 p-12 text-center backdrop-blur-md">
                 <Loader2 className="h-8 w-8 animate-spin text-slate-300" />
-                <p className="font-heading text-lg text-[#F8FAFC]">Loading report…</p>
+                <p className="font-heading text-lg text-[#F8FAFC]">
+                  {analysis ? "Analysing real calls…" : "Loading report…"}
+                </p>
+                {analysis && (
+                  <p className="text-sm text-[#9CA3AF]">
+                    {analysis.total
+                      ? `Judged ${analysis.judged} of ${analysis.total} calls. Failures are explained and repeated problems grouped next.`
+                      : "Starting…"}
+                  </p>
+                )}
               </div>
             </motion.section>
           )}
@@ -2009,6 +2063,45 @@ export default function DashboardPage() {
                 <div className="mt-6 rounded-lg border border-[#FBBF24]/30 bg-[#FBBF24]/10 px-4 py-2 text-center text-sm text-[#FBBF24]">
                   ✦ Dry run — predicted results. An LLM played this agent from its prompt; connect the real agent to confirm.
                 </div>
+              )}
+              {report.imported && (
+                <div className="mt-6 flex items-center justify-center gap-2 rounded-lg border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-4 py-2 text-center text-sm text-[#38BDF8]">
+                  <Lock className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+                  Real calls — personal details hidden. Names, dates of birth, phone numbers and IDs appear as tags like [PERSON].
+                </div>
+              )}
+              {!!report.breakdown?.failure_groups?.length && (
+                <section className="mt-6 rounded-xl border border-white/12 bg-white/2 p-6 backdrop-blur-md">
+                  <div className="flex items-center gap-2">
+                    <Layers className="h-4 w-4 text-[#F87171]" strokeWidth={1.5} />
+                    <h2 className="font-heading text-base font-medium text-[#F8FAFC]">Repeated problems</h2>
+                    <span className="text-xs text-[#9CA3AF]">failures grouped by shared cause</span>
+                  </div>
+                  <div className="mt-4 space-y-3">
+                    {report.breakdown.failure_groups.map((g, i) => (
+                      <div key={i} className="rounded-lg border border-white/10 bg-white/2 p-4">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <p className="text-sm font-medium text-[#F8FAFC]">{g.title}</p>
+                          <span className="rounded-full bg-[#F87171]/15 px-2.5 py-0.5 text-xs font-medium text-[#F87171]">
+                            {g.count} call{g.count === 1 ? "" : "s"}
+                          </span>
+                        </div>
+                        {g.cause && <p className="mt-2 text-sm text-[#9CA3AF]">{g.cause}</p>}
+                        {g.fix && (
+                          <p className="mt-2 flex gap-2 text-sm text-[#E5E7EB]">
+                            <Wrench className="mt-0.5 h-4 w-4 shrink-0 text-[#34D399]" strokeWidth={1.5} />
+                            <span>{g.fix}</span>
+                          </p>
+                        )}
+                        <p className="mt-2 text-xs text-slate-500">
+                          {g.conversation_ids
+                            .map((id) => report.conversations.find((c) => String(c.id) === String(id))?.scenario_title ?? `#${id}`)
+                            .join(" · ")}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               )}
 
               {/* One report per agent tested. Each tab carries its score, so the batch

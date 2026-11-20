@@ -14,6 +14,7 @@ import {
   FileBarChart2,
   Gauge,
   Play,
+  PhoneCall,
 } from "lucide-react";
 
 const features = [
@@ -120,6 +121,17 @@ export default function Home() {
               >
                 Start Testing
                 <ArrowRight className="h-4 w-4" />
+              </motion.span>
+            </Link>
+            <Link href="/analyze">
+              <motion.span
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.3 }}
+                className="flex items-center justify-center gap-2 rounded-full border border-white/12 bg-white/2 px-8 py-3.5 text-sm font-medium text-[#F8FAFC] backdrop-blur-md transition-all duration-300 hover:border-white/[0.16] hover:bg-white/4"
+              >
+                <PhoneCall className="h-4 w-4" />
+                Analyze Real Calls
               </motion.span>
             </Link>
             <Link href="#workflow">
