@@ -10,6 +10,10 @@ import { getRuntimeConfig } from "./runtime-config";
 
 export const ENV_HEADER = "X-AgentShield-Env";
 const STORAGE_KEY = "agentshield.environment";
+// Admins only: which tenant to work in (sent as X-AgentShield-Tenant; none = every tenant).
+// A tenant's own token always works in its tenant, whatever is stored here.
+export const TENANT_HEADER = "X-AgentShield-Tenant";
+const TENANT_KEY = "agentshield.tenant";
 
 // Shown before the backend's own list (GET /environments) has loaded.
 export const FALLBACK_ENVIRONMENTS = ["dev", "qa", "uat"];
@@ -28,6 +32,26 @@ export function switchEnvironment(env: string): void {
     window.localStorage.setItem(STORAGE_KEY, env);
   } catch {
     /* ignore: the header just won't be sent */
+  }
+  window.location.reload();
+}
+
+export function getTenant(): string | null {
+  try {
+    return window.localStorage.getItem(TENANT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Admins: work in one tenant (its id), or in every tenant (null). Reloads like an
+ *  environment switch. */
+export function switchTenant(tenantId: string | null): void {
+  try {
+    if (tenantId) window.localStorage.setItem(TENANT_KEY, tenantId);
+    else window.localStorage.removeItem(TENANT_KEY);
+  } catch {
+    /* ignore */
   }
   window.location.reload();
 }

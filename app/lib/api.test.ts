@@ -41,14 +41,19 @@ describe("requests", () => {
     );
   });
 
-  it("sends the chosen environment as a header", async () => {
+  it("sends the chosen environment and tenant as headers", async () => {
     setApiUrl("https://api.example.com");
     window.localStorage.setItem("agentshield.environment", "qa");
+    window.localStorage.setItem("agentshield.tenant", "3");
     const fetchMock = mockFetch(200, { customers: [] });
 
     await getInventory();
-    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ "X-AgentShield-Env": "qa" });
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      "X-AgentShield-Env": "qa",
+      "X-AgentShield-Tenant": "3",
+    });
     window.localStorage.removeItem("agentshield.environment");
+    window.localStorage.removeItem("agentshield.tenant");
   });
 
   it("sends the method it was given", async () => {

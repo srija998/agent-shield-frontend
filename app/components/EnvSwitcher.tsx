@@ -1,100 +1,88 @@
 "use client";
 
-// The environment switcher at the top right of every page header: which environment of
-// the agent under test (dev / qa / uat ...) AgentShield works in. Switching reloads the
-// page so nothing loaded for the previous environment is kept (lib/environment.ts).
-import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Layers } from "lucide-react";
+// The pickers at the top right of every page header: which environment of the agent
+// under test (dev / qa / uat ...) AgentShield works in — only those the token may use —
+// and, for admins, which tenant (or every tenant). Switching reloads the page so nothing
+// loaded for the previous choice is kept (lib/environment.ts).
+import { useEffect, useState } from "react";
+import { Building2, Layers } from "lucide-react";
 
+import HeaderPicker from "./HeaderPicker";
+import { listTenants, type Tenant } from "../lib/api";
+import { checkToken, getToken } from "../lib/auth";
 import {
   FALLBACK_ENVIRONMENTS,
   environmentLabel,
   environmentTone,
   fetchEnvironments,
   getEnvironment,
+  getTenant,
   switchEnvironment,
+  switchTenant,
 } from "../lib/environment";
 
 const DOT: Record<string, string> = { dev: "bg-[#34D399]", qa: "bg-[#FBBF24]" };
+const ALL_TENANTS = "";
 
 export default function EnvSwitcher() {
   const [environments, setEnvironments] = useState<string[]>(FALLBACK_ENVIRONMENTS);
   const [current, setCurrent] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
+  // Admins only: the tenants to pick from (null = not an admin, no tenant picker).
+  const [tenants, setTenants] = useState<Tenant[] | null>(null);
+  const [tenant, setTenant] = useState<string>(ALL_TENANTS);
 
   useEffect(() => {
     const stored = getEnvironment();
     setCurrent(stored ?? FALLBACK_ENVIRONMENTS[0]);
+    setTenant(getTenant() ?? ALL_TENANTS);
     fetchEnvironments().then((r) => {
       // Backend unreachable: keep the fallback list; pages report their own errors.
       if (!r) return;
       setEnvironments(r.environments);
-      // A stored choice the backend no longer offers falls back to its default.
-      if (!stored || !r.environments.includes(stored)) setCurrent(r.default);
+      // A stored choice the token may not use (or the backend no longer offers) falls back.
+      if (r.default && (!stored || !r.environments.includes(stored))) setCurrent(r.default);
+    });
+    checkToken(getToken()).then(async (status) => {
+      if (status.state !== "ok" || !status.isAdmin) return;
+      try {
+        setTenants((await listTenants()).tenants);
+      } catch {
+        /* no tenant picker if the list can't be read */
+      }
     });
   }, []);
-
-  // Close on a click outside or Escape.
-  useEffect(() => {
-    if (!open) return;
-    const onClick = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", onClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   if (!current) return null;
 
   return (
-    <div ref={box} className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={`Environment: ${environmentLabel(current)}`}
-        title="Environment of the agent under test"
-        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold backdrop-blur-md transition hover:brightness-125 ${environmentTone(current)}`}
-      >
-        <Layers className="hidden h-3.5 w-3.5 shrink-0 sm:block" strokeWidth={1.75} aria-hidden />
-        {environmentLabel(current)}
-        <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition ${open ? "rotate-180" : ""}`} strokeWidth={1.75} aria-hidden />
-      </button>
-      {open && (
-        <ul
-          role="listbox"
-          aria-label="Environment"
-          className="absolute right-0 top-full z-[70] mt-2 min-w-[9rem] overflow-hidden rounded-xl border border-white/12 bg-[#16131C] p-1 shadow-[0_12px_32px_rgba(0,0,0,0.5)]"
-        >
-          {environments.map((env) => (
-            <li key={env}>
-              <button
-                type="button"
-                role="option"
-                aria-selected={env === current}
-                onClick={() => {
-                  setOpen(false);
-                  if (env !== current) switchEnvironment(env);
-                }}
-                className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm text-[#E5E7EB] hover:bg-white/8"
-              >
-                <span className="flex items-center gap-2">
-                  <span className={`h-2 w-2 rounded-full ${DOT[env] ?? "bg-[#F87171]"}`} aria-hidden />
-                  {environmentLabel(env)}
-                </span>
-                {env === current && <Check className="h-3.5 w-3.5 text-[#F8FAFC]" strokeWidth={2} />}
-              </button>
-            </li>
-          ))}
-        </ul>
+    <div className="flex shrink-0 items-center gap-2">
+      {tenants && (
+        <HeaderPicker
+          name="Tenant"
+          title="Tenant (admins only)"
+          icon={<Building2 className="h-3.5 w-3.5" strokeWidth={1.75} />}
+          tone="border-[#A78BFA]/40 bg-[#A78BFA]/10 text-[#C4B5FD]"
+          options={[
+            { value: ALL_TENANTS, label: "All tenants" },
+            ...tenants.map((t) => ({ value: String(t.id), label: t.name })),
+          ]}
+          value={tenant}
+          onSelect={(v) => switchTenant(v || null)}
+        />
       )}
+      <HeaderPicker
+        name="Environment"
+        title="Environment of the agent under test"
+        icon={<Layers className="h-3.5 w-3.5" strokeWidth={1.75} />}
+        tone={environmentTone(current)}
+        options={environments.map((env) => ({
+          value: env,
+          label: environmentLabel(env),
+          dot: DOT[env] ?? "bg-[#F87171]",
+        }))}
+        value={current}
+        onSelect={switchEnvironment}
+      />
     </div>
   );
 }
