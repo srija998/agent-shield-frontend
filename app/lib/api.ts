@@ -1,5 +1,6 @@
 // AgentShield API client — talks to the FastAPI backend.
 import { clearToken, getToken, redirectToLogin } from "./auth";
+import { ENV_HEADER, getEnvironment } from "./environment";
 import { getRuntimeConfig } from "./runtime-config";
 
 /** The backend's base URL, from the API_URL env var the server was started with. */
@@ -15,10 +16,12 @@ export function apiBase(): string {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = typeof window === "undefined" ? null : getToken();
+  const env = typeof window === "undefined" ? null : getEnvironment();
   const res = await fetch(`${apiBase()}${path}`, {
     headers: {
       "content-type": "application/json",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(env ? { [ENV_HEADER]: env } : {}),
     },
     ...init,
   });
@@ -200,6 +203,8 @@ export interface Report {
   simulated?: boolean;
   // Recorded real calls imported from a call source; personal details are hidden.
   imported?: boolean;
+  // Which environment of the agent was tested (dev / qa / uat ...).
+  environment?: string;
 }
 
 // A group report is one Report per agent, each labelled with whose agent it is.
@@ -223,6 +228,8 @@ export interface InventoryAgent {
   agent_id: number | null;
   modality: "chat" | "voice";
   simulated?: boolean;
+  // False when the agent has no connection in the current environment yet.
+  environment_configured?: boolean;
 }
 
 export interface InventoryCustomer {

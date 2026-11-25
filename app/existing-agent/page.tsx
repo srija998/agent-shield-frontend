@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import EnvSwitcher from "../components/EnvSwitcher";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowLeft, Check, ListChecks, Loader2, PlayCircle, ShieldCheck } from "lucide-react";
 import { getInventory, type Inventory } from "../lib/api";
+import { environmentLabel, getEnvironment } from "../lib/environment";
 
 // One selectable customer-agent combination. The same agent under two customers is
 // two separate rows, so the row id has to carry both.
@@ -20,13 +22,17 @@ type Combo = {
   agentId: number | null;
 };
 
+// Only agents set up in the current environment (top-right switcher) are listed — an agent
+// that has no connection in this environment can't be tested here.
 // Only agents of the modality being tested belong on this page — a chat agent's HTTP
 // endpoint can't hold a voice conversation and vice versa, so cross-modality entries are
 // filtered out here (before indexing for `firstOfCustomer`, so the customer-group divider
 // still lands on the first row actually shown).
 function toCombos(inventory: Inventory, modality: "chat" | "voice"): Combo[] {
   return inventory.customers.flatMap((c) => {
-    const agents = c.agents.filter((a) => a.modality === modality);
+    const agents = c.agents.filter(
+      (a) => a.modality === modality && a.environment_configured !== false,
+    );
     return agents.map((a, i) => ({
       id: `${c.name}::${a.key}`,
       customer: c.name,
@@ -49,11 +55,13 @@ export default function ExistingAgent() {
   // link to this page (no modality chosen) behaves exactly as it always has.
   const [modality, setModality] = useState<"chat" | "voice">("chat");
   const router = useRouter();
+  const [env, setEnv] = useState<string | null>(null);
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("modality");
     const mod = q === "voice" ? "voice" : "chat";
     setModality(mod);
+    setEnv(getEnvironment());
     getInventory()
       .then((inv) => setCombos(toCombos(inv, mod)))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
@@ -113,13 +121,16 @@ export default function ExistingAgent() {
             </div>
             <span className="font-logo text-lg font-extrabold tracking-tight text-[#F8FAFC]">AgentShield</span>
           </Link>
+          <div className="flex items-center gap-3">
+          <EnvSwitcher />
           <Link
             href={`/start?modality=${modality}`}
             className="flex items-center gap-2 rounded-full border border-white/12 bg-white/2 px-5 py-2.5 text-sm font-medium text-[#F8FAFC] backdrop-blur-md transition-all duration-300 hover:border-white/[0.16] hover:bg-white/4"
           >
             <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
-            Back
+            <span className="hidden sm:inline">Back</span>
           </Link>
+          </div>
         </div>
       </header>
 
@@ -171,7 +182,7 @@ export default function ExistingAgent() {
                 {!loading && combos.length === 0 && !error && (
                   <tr>
                     <td colSpan={3} className="px-6 py-8 text-center text-[#9CA3AF]">
-                      No onboarded {modality} agents found. Try{" "}
+                      No onboarded {modality} agents found{env ? ` in ${environmentLabel(env)}` : ""}. Try{" "}
                       <Link href={`/start?modality=${modality}`} className="underline hover:text-[#F8FAFC]">
                         connecting a new one
                       </Link>

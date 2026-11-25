@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import EnvSwitcher from "../components/EnvSwitcher";
 import { motion } from "framer-motion";
 import { ArrowRight, MessageSquare, Mic, ShieldCheck } from "lucide-react";
 
@@ -65,6 +66,7 @@ export default function ChooseModality() {
             </div>
             <span className="font-logo text-lg font-extrabold tracking-tight text-[#F8FAFC]">AgentShield</span>
           </Link>
+          <EnvSwitcher />
         </div>
       </header>
 

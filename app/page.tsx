@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import EnvSwitcher from "./components/EnvSwitcher";
 import { motion } from "framer-motion";
 import {
   ArrowRight,
@@ -69,6 +70,9 @@ const shapes = [
 export default function Home() {
   return (
     <main className="relative min-h-screen overflow-hidden bg-[#0B0B0F]">
+      <div className="absolute right-6 top-5 z-50">
+        <EnvSwitcher />
+      </div>
       {shapes.map((shape, index) => (
         <motion.div
           key={index}
