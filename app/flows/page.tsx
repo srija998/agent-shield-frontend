@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import EnvSwitcher from "../components/EnvSwitcher";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ShieldCheck,
@@ -566,9 +567,12 @@ export default function FlowsPage() {
             </div>
             <span className="font-logo text-lg font-extrabold tracking-tight">AgentShield</span>
           </Link>
-          <div className="flex items-center gap-2 text-sm text-[#9CA3AF]">
-            <Workflow className="h-4 w-4" strokeWidth={1.5} />
-            Flow-Aware Voice Testing
+          <div className="flex items-center gap-4">
+            <div className="hidden items-center gap-2 text-sm text-[#9CA3AF] sm:flex">
+              <Workflow className="h-4 w-4" strokeWidth={1.5} />
+              Flow-Aware Voice Testing
+            </div>
+            <EnvSwitcher />
           </div>
         </div>
       </header>

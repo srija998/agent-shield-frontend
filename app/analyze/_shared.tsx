@@ -4,6 +4,7 @@
 // /analyze/existing (an agent AgentShield already has). Not a route — no page.tsx here.
 
 import Link from "next/link";
+import EnvSwitcher from "../components/EnvSwitcher";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -64,6 +65,7 @@ export function AnalyzeShell({
             <span className="font-logo text-lg font-extrabold tracking-tight text-[#F8FAFC]">AgentShield</span>
           </Link>
           <div className="flex items-center gap-2">
+            <EnvSwitcher />
             {action}
             <Link
               href="/"

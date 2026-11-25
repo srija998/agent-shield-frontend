@@ -1,11 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import EnvSwitcher from "../components/EnvSwitcher";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowLeft, Check, ListChecks, Loader2, PlayCircle, ShieldCheck } from "lucide-react";
-import { getInventory, type Inventory } from "../lib/api";
+import { copyAgentEnvironment, getInventory, type Inventory } from "../lib/api";
+import { environmentLabel, getEnvironment } from "../lib/environment";
+
+// The environment a "Set up from Dev" copy takes its settings, knowledge and test cases from.
+const SOURCE_ENV = "dev";
 
 // One selectable customer-agent combination. The same agent under two customers is
 // two separate rows, so the row id has to carry both.
@@ -18,6 +23,8 @@ type Combo = {
   firstOfCustomer: boolean;
   customerAgentId: number | null;
   agentId: number | null;
+  // False when the agent has no connection in the current environment yet.
+  configured: boolean;
 };
 
 // Only agents of the modality being tested belong on this page — a chat agent's HTTP
@@ -36,6 +43,7 @@ function toCombos(inventory: Inventory, modality: "chat" | "voice"): Combo[] {
       firstOfCustomer: i === 0,
       customerAgentId: a.customer_agent_id,
       agentId: a.agent_id,
+      configured: a.environment_configured !== false,
     }));
   });
 }
@@ -49,19 +57,53 @@ export default function ExistingAgent() {
   // link to this page (no modality chosen) behaves exactly as it always has.
   const [modality, setModality] = useState<"chat" | "voice">("chat");
   const router = useRouter();
+  // The environment being worked in, and the agent being set up in it from Dev.
+  const [env, setEnv] = useState<string | null>(null);
+  const [setupFor, setSetupFor] = useState<number | null>(null);
+  const [setupUrl, setSetupUrl] = useState("");
+  const [setupAuth, setSetupAuth] = useState("");
+  const [settingUp, setSettingUp] = useState(false);
+
+  const load = (mod: "chat" | "voice") =>
+    getInventory()
+      .then((inv) => setCombos(toCombos(inv, mod)))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setLoading(false));
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("modality");
     const mod = q === "voice" ? "voice" : "chat";
     setModality(mod);
-    getInventory()
-      .then((inv) => setCombos(toCombos(inv, mod)))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setLoading(false));
+    setEnv(getEnvironment());
+    load(mod);
   }, []);
 
-  const toggle = (id: string) =>
+  // Copy the agent's Dev setup (request format, knowledge, flows, test cases) into this
+  // environment, with this environment's own URL and auth.
+  const setUpFromDev = async (agentId: number) => {
+    if (!env) return;
+    setSettingUp(true);
+    setError(null);
+    try {
+      await copyAgentEnvironment(agentId, env, SOURCE_ENV, {
+        endpoint_url: setupUrl.trim(),
+        auth_header: setupAuth.trim() || null,
+      });
+      setSetupFor(null);
+      setSetupUrl("");
+      setSetupAuth("");
+      await load(modality);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSettingUp(false);
+    }
+  };
+
+  const toggle = (id: string) => {
+    if (combos.find((c) => c.id === id)?.configured === false) return;
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   // Hand every chosen combination to the dashboard, which loads (or generates) each
   // one's test cases and shows them in the same Review Test Cases UI — one tab per agent.
@@ -99,8 +141,9 @@ export default function ExistingAgent() {
   const runSelected = () => run(combos.filter((c) => selected.includes(c.id)));
 
   const runAll = () => {
-    setSelected(combos.map((c) => c.id));
-    run(combos);
+    const ready = combos.filter((c) => c.configured);
+    setSelected(ready.map((c) => c.id));
+    run(ready);
   };
 
   return (
@@ -113,6 +156,8 @@ export default function ExistingAgent() {
             </div>
             <span className="font-logo text-lg font-extrabold tracking-tight text-[#F8FAFC]">AgentShield</span>
           </Link>
+          <div className="flex items-center gap-3">
+          <EnvSwitcher />
           <Link
             href={`/start?modality=${modality}`}
             className="flex items-center gap-2 rounded-full border border-white/12 bg-white/2 px-5 py-2.5 text-sm font-medium text-[#F8FAFC] backdrop-blur-md transition-all duration-300 hover:border-white/[0.16] hover:bg-white/4"
@@ -120,6 +165,7 @@ export default function ExistingAgent() {
             <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
             Back
           </Link>
+          </div>
         </div>
       </header>
 
@@ -180,10 +226,10 @@ export default function ExistingAgent() {
                   </tr>
                 )}
                 {combos.map((combo) => (
+                  <Fragment key={combo.id}>
                   <tr
-                    key={combo.id}
                     onClick={() => toggle(combo.id)}
-                    className={`cursor-pointer border-b border-white/[0.06] transition-colors duration-200 last:border-0 hover:bg-white/4 ${
+                    className={`${combo.configured ? "cursor-pointer" : "cursor-default opacity-70"} border-b border-white/[0.06] transition-colors duration-200 last:border-0 hover:bg-white/4 ${
                       combo.firstOfCustomer ? "border-t border-t-white/12" : ""
                     }`}
                   >
@@ -218,8 +264,65 @@ export default function ExistingAgent() {
                           Dry run
                         </span>
                       )}
+                      {!combo.configured && (
+                        <span className="ml-2 inline-flex items-center gap-2">
+                          <span className="rounded-full border border-white/20 bg-white/4 px-2 py-0.5 text-[10px] font-medium text-[#9CA3AF]">
+                            Not set up in {environmentLabel(env)}
+                          </span>
+                          {env && env !== SOURCE_ENV && combo.agentId !== null && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSetupFor(setupFor === combo.agentId ? null : combo.agentId);
+                              }}
+                              className="text-[11px] font-medium text-[#F8FAFC] underline underline-offset-2"
+                            >
+                              Set up from {environmentLabel(SOURCE_ENV)}
+                            </button>
+                          )}
+                        </span>
+                      )}
                     </td>
                   </tr>
+                  {!combo.configured && setupFor === combo.agentId && combo.agentId !== null && (
+                    <tr className="border-b border-white/[0.06] bg-white/[0.03]">
+                      <td colSpan={3} className="px-6 py-4">
+                        <p className="text-xs text-[#9CA3AF]">
+                          Copies {combo.agentName}&apos;s {environmentLabel(SOURCE_ENV)} request format, knowledge,
+                          flows and test cases into {environmentLabel(env)}. Give its {environmentLabel(env)} address;
+                          the call log is not copied.
+                        </p>
+                        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                          <input
+                            value={setupUrl}
+                            onChange={(e) => setSetupUrl(e.target.value)}
+                            placeholder={`${environmentLabel(env)} endpoint URL`}
+                            aria-label={`${environmentLabel(env)} endpoint URL`}
+                            className="flex-1 rounded-lg border border-white/12 bg-white/4 px-3 py-2 text-sm text-[#F8FAFC] placeholder:text-[#6B7280] focus:border-white/30 focus:outline-none"
+                          />
+                          <input
+                            value={setupAuth}
+                            onChange={(e) => setSetupAuth(e.target.value)}
+                            placeholder="Auth header (optional)"
+                            aria-label="Auth header"
+                            type="password"
+                            className="flex-1 rounded-lg border border-white/12 bg-white/4 px-3 py-2 text-sm text-[#F8FAFC] placeholder:text-[#6B7280] focus:border-white/30 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={settingUp || !setupUrl.trim()}
+                            onClick={() => setUpFromDev(combo.agentId as number)}
+                            className="flex items-center justify-center gap-2 rounded-full border border-white/20 bg-white/4 px-5 py-2 text-sm font-medium text-[#F8FAFC] transition hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {settingUp && <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.5} />}
+                            Set up
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import EnvSwitcher, { EnvBadge } from "../components/EnvSwitcher";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -1197,6 +1198,7 @@ export default function DashboardPage() {
             </span>
           </Link>
 
+          <div className="flex items-center gap-4">
           {step === "results" ? (
             <motion.button
               whileHover={{ scale: 1.02 }}
@@ -1231,6 +1233,8 @@ export default function DashboardPage() {
               ))}
             </nav>
           )}
+          <EnvSwitcher />
+          </div>
         </div>
       </header>
 
@@ -2068,6 +2072,11 @@ export default function DashboardPage() {
                 <div className="mt-6 flex items-center justify-center gap-2 rounded-lg border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-4 py-2 text-center text-sm text-[#38BDF8]">
                   <Lock className="h-4 w-4 shrink-0" strokeWidth={1.5} />
                   Real calls — personal details hidden. Names, dates of birth, phone numbers and IDs appear as tags like [PERSON].
+                </div>
+              )}
+              {report.environment && (
+                <div className="mt-6 flex items-center justify-center gap-2 text-xs text-[#9CA3AF]">
+                  Tested in <EnvBadge env={report.environment} />
                 </div>
               )}
               {!!report.breakdown?.failure_groups?.length && (

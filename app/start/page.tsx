@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import EnvSwitcher from "../components/EnvSwitcher";
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { ArrowRight, MessageSquare, Mic, ShieldCheck, UploadCloud, ListChecks } from "lucide-react";
@@ -77,6 +78,8 @@ export default function StartTesting() {
             </div>
             <span className="font-logo text-lg font-extrabold tracking-tight text-[#F8FAFC]">AgentShield</span>
           </Link>
+          <div className="flex items-center gap-3">
+          <EnvSwitcher />
           <Link
             href="/test"
             className="flex items-center gap-2 rounded-full border border-white/12 bg-white/2 px-5 py-2.5 text-sm font-medium text-[#F8FAFC] backdrop-blur-md transition-all duration-300 hover:border-white/[0.16] hover:bg-white/4"
@@ -84,6 +87,7 @@ export default function StartTesting() {
             {modality === "voice" ? <Mic className="h-4 w-4" strokeWidth={1.5} /> : <MessageSquare className="h-4 w-4" strokeWidth={1.5} />}
             Change
           </Link>
+          </div>
         </div>
       </header>
 
