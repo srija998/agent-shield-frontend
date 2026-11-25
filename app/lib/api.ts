@@ -367,22 +367,6 @@ export function getDemoReport(): Promise<Report> {
   return req(`/runs/demo/report`);
 }
 
-// ---- environments ----
-// Set an agent up in `environment` by copying its `source` setup (request format,
-// knowledge, flows, test cases). The target's own endpoint and auth are required; the
-// call source is not copied.
-export function copyAgentEnvironment(
-  agentId: number,
-  environment: string,
-  source: string,
-  body: { endpoint_url: string; auth_header?: string | null },
-): Promise<{ environment: string; copied_from: string; flows: number; test_cases: number }> {
-  return req(`/agents/${agentId}/environments/${environment}/copy-from/${source}`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
-
 // Customer -> agents combinations from backend/inventory.yaml (see /inventory).
 export function getInventory(): Promise<Inventory> {
   return req("/inventory");
