@@ -31,7 +31,16 @@ export function clearToken(): void {
 }
 
 export type AuthStatus =
-  | { state: "ok"; name: string; authEnabled: boolean }
+  | {
+      state: "ok";
+      name: string;
+      authEnabled: boolean;
+      // Who the token is: an admin (every tenant and environment, can manage tokens) or a
+      // tenant's token limited to `environments`.
+      isAdmin?: boolean;
+      tenantName?: string | null;
+      environments?: string[];
+    }
   | { state: "unauthorized" }
   | { state: "unreachable"; message: string };
 
@@ -47,8 +56,21 @@ export async function checkToken(token: string | null): Promise<AuthStatus> {
   }
   if (res.status === 401) return { state: "unauthorized" };
   if (!res.ok) return { state: "unreachable", message: `${res.status}: ${res.statusText}` };
-  const body = (await res.json()) as { name: string; auth_enabled: boolean };
-  return { state: "ok", name: body.name, authEnabled: body.auth_enabled };
+  const body = (await res.json()) as {
+    name: string;
+    auth_enabled: boolean;
+    is_admin?: boolean;
+    tenant_name?: string | null;
+    environments?: string[];
+  };
+  return {
+    state: "ok",
+    name: body.name,
+    authEnabled: body.auth_enabled,
+    isAdmin: body.is_admin,
+    tenantName: body.tenant_name,
+    environments: body.environments,
+  };
 }
 
 /** Only same-site paths are allowed as the post-sign-in destination. */

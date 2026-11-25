@@ -1,6 +1,6 @@
 // AgentShield API client — talks to the FastAPI backend.
 import { clearToken, getToken, redirectToLogin } from "./auth";
-import { ENV_HEADER, getEnvironment } from "./environment";
+import { ENV_HEADER, TENANT_HEADER, getEnvironment, getTenant } from "./environment";
 import { getRuntimeConfig } from "./runtime-config";
 
 /** The backend's base URL, from the API_URL env var the server was started with. */
@@ -17,11 +17,13 @@ export function apiBase(): string {
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = typeof window === "undefined" ? null : getToken();
   const env = typeof window === "undefined" ? null : getEnvironment();
+  const tenant = typeof window === "undefined" ? null : getTenant();
   const res = await fetch(`${apiBase()}${path}`, {
     headers: {
       "content-type": "application/json",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(env ? { [ENV_HEADER]: env } : {}),
+      ...(tenant ? { [TENANT_HEADER]: tenant } : {}),
     },
     ...init,
   });
@@ -920,4 +922,62 @@ export function listSourceCalls(agentId: number, limit?: number): Promise<{ call
 
 export function importCalls(agentId: number, callIds: string[]): Promise<{ run_id: number; calls: number }> {
   return req("/imports", { method: "POST", body: JSON.stringify({ agent_id: agentId, call_ids: callIds }) });
+}
+
+// ---- admin: tenants and API tokens (admin tokens only) ----
+export interface Tenant {
+  id: number;
+  name: string;
+  created_at: string;
+}
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  is_admin: boolean;
+  tenant_id: number | null;
+  tenant_name: string | null;
+  environments: string[];
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface ApiTokenInput {
+  name: string;
+  is_admin: boolean;
+  tenant_id: number | null;
+  environments: string[];
+  // ISO date ("2026-12-31" = end of that day) or null = never expires.
+  expires_at: string | null;
+}
+
+export function listTenants(): Promise<{ tenants: Tenant[] }> {
+  return req("/admin/tenants");
+}
+
+export function createTenant(name: string): Promise<Tenant> {
+  return req("/admin/tenants", { method: "POST", body: JSON.stringify({ name }) });
+}
+
+export function renameTenant(id: number, name: string): Promise<Tenant> {
+  return req(`/admin/tenants/${id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+}
+
+export function listTokens(): Promise<{ tokens: ApiToken[] }> {
+  return req("/admin/tokens");
+}
+
+// The response's `token` is the token itself — shown once, never returned again.
+export function createToken(body: ApiTokenInput): Promise<ApiToken & { token: string }> {
+  return req("/admin/tokens", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function updateToken(id: number, body: Partial<ApiTokenInput>): Promise<ApiToken> {
+  return req(`/admin/tokens/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+export function revokeToken(id: number): Promise<ApiToken> {
+  return req(`/admin/tokens/${id}/revoke`, { method: "POST" });
 }
