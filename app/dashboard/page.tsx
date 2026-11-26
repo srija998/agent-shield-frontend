@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import EnvSwitcher, { EnvBadge } from "../components/EnvSwitcher";
+import ReportPdfButton from "../components/ReportPdfButton";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -2075,8 +2076,9 @@ export default function DashboardPage() {
                 </div>
               )}
               {report.environment && (
-                <div className="mt-6 flex items-center justify-center gap-2 text-xs text-[#9CA3AF]">
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs text-[#9CA3AF]">
                   Tested in <EnvBadge env={report.environment} />
+                  {!report.is_demo && <ReportPdfButton runId={report.run.id} />}
                 </div>
               )}
               {!!report.breakdown?.failure_groups?.length && (

@@ -14,7 +14,9 @@ export function apiBase(): string {
   return apiUrl;
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+/** fetch() with the token, environment and tenant headers; throws "status: detail" when
+ *  the response is not ok. `req` reads the body as JSON; a file download reads a blob. */
+async function send(path: string, init?: RequestInit): Promise<Response> {
   const token = typeof window === "undefined" ? null : getToken();
   const env = typeof window === "undefined" ? null : getEnvironment();
   const tenant = typeof window === "undefined" ? null : getTenant();
@@ -45,7 +47,11 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(`${res.status}: ${detail}`);
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await send(path, init)).json() as Promise<T>;
 }
 
 // ---- types (mirror the backend) ----
@@ -363,6 +369,17 @@ export function getRun(runId: number): Promise<RunStatus> {
 
 export function getReport(runId: number): Promise<Report> {
   return req(`/runs/${runId}/report`);
+}
+
+/** Save the run's PDF report (kept in object storage when the run finished) as a file. */
+export async function downloadReportPdf(runId: number | string): Promise<void> {
+  const blob = await (await send(`/runs/${runId}/report.pdf`)).blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `agentshield-run-${runId}.pdf`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0); // after the browser has started the save
 }
 
 export function getDemoReport(): Promise<Report> {
