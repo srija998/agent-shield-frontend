@@ -94,7 +94,9 @@ export interface TestCase {
   assigned_fault: string;
   expected_behavior: string;
   seed_turns: string[];
-  source?: "ai" | "user";
+  source?: "ai" | "user" | "upload";
+  // An uploaded case: its seed_turns are sent to the agent exactly as written, nothing else.
+  verbatim?: boolean;
 }
 
 export interface Trace {

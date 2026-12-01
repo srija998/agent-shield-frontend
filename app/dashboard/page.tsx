@@ -50,6 +50,12 @@ import {
 } from "lucide-react";
 import { getRuntimeConfig } from "../lib/runtime-config";
 import {
+  MAX_UPLOAD_BYTES,
+  SAMPLE_SUITE_CSV,
+  SAMPLE_SUITE_JSON,
+  parseSuiteFile,
+} from "../lib/suiteUpload";
+import {
   createRunGroup,
   discoverAgent,
   generateScenarios,
@@ -213,7 +219,7 @@ type Target = {
 // A test case in the review stage: the backend scenario shape + local review metadata.
 type ReviewCase = TestCase & {
   uid: string;
-  source: "ai" | "user";
+  source: "ai" | "user" | "upload";
   edited?: boolean;
 };
 
@@ -493,6 +499,11 @@ export default function DashboardPage() {
   // Config the current suite was generated from — lets us skip pointless regeneration
   // when the user just navigates back and forth without changing anything.
   const [suiteConfig, setSuiteConfig] = useState("");
+  // Upload your own test suite (JSON/CSV): one hidden file input shared by the Configure
+  // card (replaces the suite) and the Review button (adds to it).
+  const suiteFileRef = useRef<HTMLInputElement>(null);
+  const suiteUploadMode = useRef<"replace" | "add">("replace");
+  const [uploadNote, setUploadNote] = useState<{ file: string; loaded: number; problems: string[] } | null>(null);
 
   // The agent whose suite is on screen, and that suite. `setTestCases` writes back into
   // the active slot, so every existing review-stage edit keeps working unchanged.
@@ -596,6 +607,7 @@ export default function DashboardPage() {
   const canRunTest = plannedScenarios > 0 && !starting && !generating;
   const aiCount = testCases.filter((c) => c.source === "ai").length;
   const userCount = testCases.filter((c) => c.source === "user").length;
+  const uploadCount = testCases.filter((c) => c.source === "upload").length;
 
   const toggleTest = (label: string) =>
     setSelectedTests((prev) => (prev.includes(label) ? prev.filter((i) => i !== label) : [...prev, label]));
@@ -848,6 +860,7 @@ export default function DashboardPage() {
       return;
     }
     setGenerating(true);
+    setUploadNote(null);
     if (!regenerate) setStep("review");
     try {
       const { scenarios } = await generateScenarios(
@@ -868,7 +881,7 @@ export default function DashboardPage() {
         );
       } else {
         // First generation for this config — unchanged behaviour.
-        setTestCases((prev) => [...fresh, ...prev.filter((c) => c.source === "user")]);
+        setTestCases((prev) => [...fresh, ...prev.filter((c) => c.source !== "ai")]);
       }
       setSuiteConfig(currentConfig());
     } catch (e) {
@@ -883,6 +896,53 @@ export default function DashboardPage() {
   // distinguishes AI-generated from user-added cases.
   const suitePayload = (list: ReviewCase[] = testCases): TestCase[] =>
     list.map(({ uid: _uid, edited: _e, ...tc }) => tc);
+
+  // --- Upload your own test suite: nothing is generated, every case is sent word for word ---
+  const pickSuiteFile = (mode: "replace" | "add") => {
+    suiteUploadMode.current = mode;
+    suiteFileRef.current?.click();
+  };
+
+  const handleUploadSuite = async (file: File | undefined) => {
+    if (!file || !agentId) return;
+    setError(null);
+    setSavedNote(null);
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError(`${file.name} is too large — test suite files can be at most 2 MB.`);
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setError(`Couldn't read ${file.name}.`);
+      return;
+    }
+    const { cases, problems } = parseSuiteFile(file.name, text);
+    if (!cases.length) {
+      setError(`No test cases could be read from ${file.name}. ${problems.slice(0, 3).join(" ")}`);
+      return;
+    }
+    const loaded: ReviewCase[] = cases.map((c) => ({ ...c, uid: nextUid() }));
+    const add = suiteUploadMode.current === "add";
+    setTestCases((prev) => (add ? [...prev, ...loaded] : loaded));
+    // Not tied to the generation settings, so "View Test Cases" generates afresh.
+    setSuiteConfig("upload");
+    setUploadNote({ file: file.name, loaded: loaded.length, problems });
+    setStep("review");
+  };
+
+  const downloadSample = (kind: "csv" | "json") => {
+    const blob = new Blob([kind === "csv" ? SAMPLE_SUITE_CSV : SAMPLE_SUITE_JSON], {
+      type: kind === "csv" ? "text/csv" : "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `agentshield-test-suite-sample.${kind}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   // --- Save the reviewed suite to PostgreSQL without running it ---
   const handleSaveTestCases = async () => {
@@ -987,7 +1047,7 @@ export default function DashboardPage() {
       ...editing,
       title: editing.title.trim() || turns[0].slice(0, 80),
       seed_turns: turns,
-      edited: editingIsNew ? undefined : editing.source === "ai" ? true : editing.edited,
+      edited: editingIsNew ? undefined : editing.source !== "user" ? true : editing.edited,
     };
     setTestCases((prev) =>
       editingIsNew ? [...prev, saved] : prev.map((c) => (c.uid === saved.uid ? saved : c))
@@ -1240,6 +1300,17 @@ export default function DashboardPage() {
       </header>
 
       <div className="mx-auto max-w-7xl px-6">
+        <input
+          ref={suiteFileRef}
+          type="file"
+          accept=".json,.csv,application/json,text/csv"
+          className="hidden"
+          data-testid="suite-file-input"
+          onChange={(e) => {
+            void handleUploadSuite(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
         {error && (
           <div className="mt-6 rounded-lg border border-[#F87171]/40 bg-[#F87171]/10 px-4 py-3 text-sm text-[#F87171]">
             {error}
@@ -1730,6 +1801,37 @@ export default function DashboardPage() {
                       </p>
                     </>
                   )}
+
+                  <div className="mt-6 rounded-xl border border-dashed border-white/20 bg-white/2 p-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="max-w-xl">
+                        <div className="flex items-center gap-2 text-[#F8FAFC]">
+                          <Upload className="h-5 w-5" strokeWidth={1.5} />
+                          <span className="font-heading text-base font-medium">Upload your test suite</span>
+                        </div>
+                        <p className="mt-2 text-xs text-[#9CA3AF]">
+                          Already have test cases? Upload a JSON or CSV file. Nothing is generated: AgentShield
+                          sends each test case&apos;s messages exactly as written, in order — no more, no less —
+                          then judges the answers.
+                        </p>
+                        <p className="mt-2 text-xs text-slate-500">
+                          Sample:{" "}
+                          <button type="button" onClick={() => downloadSample("csv")} className="underline hover:text-[#F8FAFC]">CSV</button>
+                          {" · "}
+                          <button type="button" onClick={() => downloadSample("json")} className="underline hover:text-[#F8FAFC]">JSON</button>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => pickSuiteFile("replace")}
+                        disabled={generating || !agentId}
+                        className="flex items-center gap-2 rounded-full border border-white/20 bg-white/4 px-6 py-3 text-sm font-medium text-[#F8FAFC] transition-all duration-300 hover:border-white/40 hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-30"
+                      >
+                        <Upload className="h-4 w-4" strokeWidth={1.5} />
+                        Choose file
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </motion.section>
@@ -1747,7 +1849,7 @@ export default function DashboardPage() {
                         Review, edit, regenerate, or add test cases before running the reliability test.
                       </p>
                       <p className="mt-2 text-xs text-slate-500">
-                        {aiCount} AI-generated · {userCount} user-added · nothing has run yet
+                        {aiCount} AI-generated · {userCount} user-added{uploadCount > 0 ? ` · ${uploadCount} uploaded` : ""} · nothing has run yet
                       </p>
                       {context && (
                         <p className="mt-3 flex flex-wrap items-center gap-2 text-xs">
@@ -1810,6 +1912,21 @@ export default function DashboardPage() {
                     </div>
                   )}
 
+                  {uploadNote && (
+                    <div className="mt-6 rounded-lg border border-[#34D399]/35 bg-[#34D399]/10 px-4 py-3 text-xs text-[#34D399]">
+                      <p>
+                        Loaded {uploadNote.loaded} test case{uploadNote.loaded === 1 ? "" : "s"} from {uploadNote.file}.
+                        Uploaded test cases are sent to the agent exactly as written — nothing is generated or added.
+                      </p>
+                      {uploadNote.problems.length > 0 && (
+                        <ul className="mt-2 list-disc pl-5 text-[#FBBF24]">
+                          {uploadNote.problems.slice(0, 5).map((p) => <li key={p}>Skipped — {p}</li>)}
+                          {uploadNote.problems.length > 5 && <li>…and {uploadNote.problems.length - 5} more</li>}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
                   {generating && testCases.length === 0 ? (
                     <div className="mt-8 flex flex-col items-center gap-3 rounded-lg border border-white/8 bg-white/1 py-14 text-center">
                       <Loader2 className="h-7 w-7 animate-spin text-slate-300" />
@@ -1842,10 +1959,16 @@ export default function DashboardPage() {
                               className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                                 tc.source === "user"
                                   ? "border border-[#67e8f9]/30 bg-[#67e8f9]/10 text-[#67e8f9]"
-                                  : "border border-white/12 bg-white/5 text-slate-400"
+                                  : tc.source === "upload"
+                                    ? "border border-[#34D399]/30 bg-[#34D399]/10 text-[#34D399]"
+                                    : "border border-white/12 bg-white/5 text-slate-400"
                               }`}
                             >
-                              {tc.source === "user" ? "User-added" : tc.edited ? "AI-generated · edited" : "AI-generated"}
+                              {tc.source === "user"
+                                ? "User-added"
+                                : tc.source === "upload"
+                                  ? tc.edited ? "Uploaded · edited" : "Uploaded"
+                                  : tc.edited ? "AI-generated · edited" : "AI-generated"}
                             </span>
 
                             <div className="ml-auto flex items-center gap-2">
@@ -1903,6 +2026,14 @@ export default function DashboardPage() {
                     >
                       <Plus className="h-4 w-4" strokeWidth={1.5} />
                       Add Test Case
+                    </button>
+                    <button
+                      onClick={() => pickSuiteFile("add")}
+                      disabled={generating || starting}
+                      className="flex flex-1 items-center justify-center gap-2 rounded-full border border-white/20 bg-white/4 px-6 py-3 text-sm font-medium text-[#F8FAFC] transition-all duration-300 hover:border-white/40 hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <Upload className="h-4 w-4" strokeWidth={1.5} />
+                      Upload Test Suite
                     </button>
                     <button
                       onClick={() => setRegenAsk(true)}
