@@ -1310,7 +1310,7 @@ function InterruptScenarioCard({
               </span>
             )}
             <span className="rounded-full border border-amber-400/30 px-2 py-0.5 text-[10px] uppercase tracking-wide text-amber-300">
-              {OUTCOME_LABELS[outcome] ?? outcome}
+              {outcome ? OUTCOME_LABELS[outcome] ?? outcome : "Not declared"}
             </span>
           </div>
         </div>
@@ -1325,7 +1325,7 @@ function InterruptScenarioCard({
             <dt className="text-[#9CA3AF]">Interrupt</dt>
             <dd className="font-mono text-[#D1D5DB]">{s.interrupt.id}</dd>
             <dt className="text-[#9CA3AF]">Outcome</dt>
-            <dd className="text-[#D1D5DB]">{OUTCOME_LABELS[outcome] ?? outcome}</dd>
+            <dd className="text-[#D1D5DB]">{outcome ? OUTCOME_LABELS[outcome] ?? outcome : "Not declared"}</dd>
             {s.plannable && (
               <>
                 <dt className="text-[#9CA3AF]">Injected at</dt>
