@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { apiBase, getInventory, probeAgent } from "./api";
+import { apiBase, getInventory, probeAgent, runFlowScenarios } from "./api";
 
 function setApiUrl(apiUrl: string) {
   window.__AGENTSHIELD_CONFIG__ = { apiUrl, defaultAgentUrl: "", defaultAgentName: "" };
@@ -79,5 +79,29 @@ describe("requests", () => {
     mockFetch(422, { detail: { errors: ["bad flow"] } });
 
     await expect(getInventory()).rejects.toThrow('422: {"errors":["bad flow"]}');
+  });
+});
+
+describe("runFlowScenarios", () => {
+  it("sends the selected scenario ids", async () => {
+    setApiUrl("https://api.example.com");
+    const fetchMock = mockFetch(200, { run_id: 9, group_id: 1, flow_id: 3, scenarios: [], skipped: [] });
+
+    await runFlowScenarios(3, ["a", "b"]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.example.com/flows/3/scenarios/run-batch",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ scenario_ids: ["a", "b"] }) }),
+    );
+  });
+
+  it("sends no ids to run every saved scenario", async () => {
+    setApiUrl("https://api.example.com");
+    const fetchMock = mockFetch(200, { run_id: 9, group_id: 1, flow_id: 3, scenarios: [], skipped: [] });
+
+    await runFlowScenarios(3);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.example.com/flows/3/scenarios/run-batch",
+      expect.objectContaining({ method: "POST", body: "{}" }),
+    );
   });
 });

@@ -738,6 +738,25 @@ export function runFlowScenario(
   return req(`/flows/${flowId}/scenarios/${encodeURIComponent(scenarioId)}/run`, { method: "POST" });
 }
 
+export interface FlowBatchRun {
+  run_id: number;
+  group_id: number;
+  flow_id: number;
+  // Each scenario that runs, and the title its call has in the run's report.
+  scenarios: { id: string; name: string; title: string }[];
+  // Chosen scenarios that could not run (e.g. no saved script), with the reason.
+  skipped: { id: string; name: string; reason: string }[];
+}
+
+// Run several SAVED flow scenarios as ONE run, so every call is in one report.
+// `scenarioIds` = the selected ones; omitted = every saved scenario of the flow.
+export function runFlowScenarios(flowId: number, scenarioIds?: string[]): Promise<FlowBatchRun> {
+  return req(`/flows/${flowId}/scenarios/run-batch`, {
+    method: "POST",
+    body: JSON.stringify(scenarioIds ? { scenario_ids: scenarioIds } : {}),
+  });
+}
+
 // Save planned scenarios by id (normal or interrupt). The server re-plans and stores
 // only what it planned itself; saving an already-saved id is a no-op.
 export function saveFlowScenariosById(
