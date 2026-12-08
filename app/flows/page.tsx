@@ -26,6 +26,8 @@ import {
   ChevronDown,
   ArrowDown,
   Zap,
+  Download,
+  ListChecks,
 } from "lucide-react";
 import {
   getInventory,
@@ -41,7 +43,11 @@ import {
   saveFlowScenarioScript,
   deleteFlowScenario,
   runFlowScenario,
+  runFlowScenarios,
+  downloadReportPdf,
   saveFlowScenariosById,
+  FlowBatchRun,
+  RunCounts,
   FlowScenarioPreview,
   FlowScriptTurn,
   FlowInterruptScenario,
@@ -94,6 +100,34 @@ interface FlowScenarioRun {
   runId: number | null;
   status: string | null;
   report: Report | null;
+}
+
+// One "Run selected" / "Run all": every chosen scenario's call in ONE run and report.
+interface FlowBatchState {
+  mode: "selected" | "all";
+  // starting = the request is in flight; queued/running/done/error = the run's status.
+  phase: "starting" | "queued" | "running" | "done" | "error";
+  runId: number | null;
+  scenarios: FlowBatchRun["scenarios"];
+  skipped: FlowBatchRun["skipped"];
+  counts: RunCounts | null;
+  report: Report | null;
+  // Set when the batch could not be started at all.
+  errors: string[] | null;
+}
+
+// A batch-run error body is {errors, skipped}; keep the skipped reasons too.
+function extractBatchError(message: string): { errors: string[]; skipped: FlowBatchRun["skipped"] } {
+  const idx = message.indexOf(": ");
+  try {
+    const parsed = JSON.parse(idx >= 0 ? message.slice(idx + 2) : message);
+    if (parsed && Array.isArray(parsed.errors)) {
+      return { errors: parsed.errors, skipped: Array.isArray(parsed.skipped) ? parsed.skipped : [] };
+    }
+  } catch {
+    /* not a JSON error payload */
+  }
+  return { errors: [message], skipped: [] };
 }
 
 interface FlowScriptFailure {
@@ -170,6 +204,15 @@ export default function FlowsPage() {
   const [expandedInterruptId, setExpandedInterruptId] = useState<string | null>(null);
   // Test data for the flow's user.* record fields, used verbatim by interrupt scripts.
   const [recordText, setRecordText] = useState("");
+  // Normal (path) scenarios saved server-side — with or without a script yet.
+  const [savedPathIds, setSavedPathIds] = useState<Set<string>>(new Set());
+  // Bulk actions: the ticked scenarios, Save all, and one batch run at a time.
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkErrors, setBulkErrors] = useState<string[] | null>(null);
+  const [batch, setBatch] = useState<FlowBatchState | null>(null);
+  const [downloadingReport, setDownloadingReport] = useState(false);
+  const [downloadErrors, setDownloadErrors] = useState<string[] | null>(null);
 
   const flowId = flow?.id ?? null;
   const loadedFlowIdRef = useRef<number | null>(null);
@@ -189,6 +232,13 @@ export default function FlowsPage() {
     setInterruptErrors(null);
     setExpandedInterruptId(null);
     setRecordText("");
+    setSavedPathIds(new Set());
+    setSelectedIds(new Set());
+    setBulkSaving(false);
+    setBulkErrors(null);
+    setBatch(null);
+    setDownloadingReport(false);
+    setDownloadErrors(null);
   }, [flowId]);
 
   // Stops any in-flight flow-scenario run polling once the page goes away.
@@ -210,6 +260,8 @@ export default function FlowsPage() {
       if (loadedFlowIdRef.current !== result.flow_id) return;
       setScenarioPreview(result);
       setSavedInterruptIds(new Set(saved.scenarios.filter((s) => s.category === "interrupt").map((s) => s.id)));
+      setSavedPathIds(new Set(saved.scenarios.filter((s) => s.category !== "interrupt").map((s) => s.id)));
+      setSelectedIds(new Set());
       const testDataFields = [...(result.record_fields ?? []), ...(result.call_fields ?? [])];
       if (testDataFields.length) {
         setRecordText((cur) => cur || testDataFields.map((f) => `${f}: `).join("\n"));
@@ -354,6 +406,7 @@ export default function FlowsPage() {
         },
       }));
       if (saved.category === "interrupt") setSavedInterruptIds((prev) => new Set(prev).add(id));
+      else setSavedPathIds((prev) => new Set(prev).add(id));
       setEditingScenarioId((cur) => (cur === id ? null : cur));
     } catch (err) {
       if (loadedFlowIdRef.current !== requestFlowId) return;
@@ -402,6 +455,116 @@ export default function FlowsPage() {
       next.delete(id);
       return next;
     });
+    setSavedPathIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
+  // Every scenario the preview offers that can be saved/run: normal scenarios plus the
+  // plannable interrupt ones, in display order.
+  const bulkScenarios = useMemo(() => {
+    if (!scenarioPreview) return [] as { id: string; name: string }[];
+    return [
+      ...scenarioPreview.scenarios.map((s) => ({ id: s.id, name: s.name })),
+      ...(scenarioPreview.interrupt_scenarios ?? []).filter((s) => s.plannable).map((s) => ({ id: s.id, name: s.name })),
+    ];
+  }, [scenarioPreview]);
+  const isSaved = (id: string) => savedPathIds.has(id) || savedInterruptIds.has(id);
+
+  function toggleSelected(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  // Save every previewed scenario not saved yet (the server re-plans them by id;
+  // already-saved ones are left as they are). Scripts are not generated here.
+  async function onSaveAllScenarios() {
+    const ids = bulkScenarios.map((s) => s.id).filter((id) => !isSaved(id));
+    if (flowId == null || ids.length === 0) return;
+    const requestFlowId = flowId;
+    setBulkSaving(true);
+    setBulkErrors(null);
+    try {
+      const result = await saveFlowScenariosById(requestFlowId, ids);
+      if (loadedFlowIdRef.current !== requestFlowId) return;
+      setSavedInterruptIds(new Set(result.scenarios.filter((s) => s.category === "interrupt").map((s) => s.id)));
+      setSavedPathIds(new Set(result.scenarios.filter((s) => s.category !== "interrupt").map((s) => s.id)));
+    } catch (err) {
+      if (loadedFlowIdRef.current === requestFlowId) {
+        setBulkErrors(extractErrors(err instanceof Error ? err.message : String(err)));
+      }
+    } finally {
+      setBulkSaving(false);
+    }
+  }
+
+  // Run the ticked scenarios ("selected") or every saved one ("all") as ONE run, then
+  // poll it like any other run until it finishes and its report is ready.
+  async function onRunBatch(mode: "selected" | "all") {
+    if (flowId == null) return;
+    const requestFlowId = flowId;
+    const stillHere = () => loadedFlowIdRef.current === requestFlowId;
+    const name = (id: string) => bulkScenarios.find((s) => s.id === id)?.name ?? id;
+
+    let ids: string[] | undefined;
+    let notSaved: FlowBatchRun["skipped"] = [];
+    if (mode === "selected") {
+      const chosen = bulkScenarios.map((s) => s.id).filter((id) => selectedIds.has(id));
+      ids = chosen.filter(isSaved);
+      notSaved = chosen
+        .filter((id) => !isSaved(id))
+        .map((id) => ({ id, name: name(id), reason: "Not saved — save it (and its script) before running." }));
+    }
+    const empty: FlowBatchState = {
+      mode, phase: "starting", runId: null, scenarios: [], skipped: notSaved, counts: null, report: null, errors: null,
+    };
+    setDownloadErrors(null);
+    if (ids && ids.length === 0) {
+      setBatch({ ...empty, phase: "error", errors: ["None of the selected scenarios is saved yet."] });
+      return;
+    }
+    setBatch(empty);
+    try {
+      const started = await runFlowScenarios(requestFlowId, ids);
+      if (!stillHere()) return;
+      const base = { ...empty, runId: started.run_id, scenarios: started.scenarios, skipped: [...notSaved, ...started.skipped] };
+      setBatch({ ...base, phase: "queued" });
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (!stillHere()) return;
+        const status = await getRun(started.run_id);
+        if (!stillHere()) return;
+        if (status.status === "done" || status.status === "error") {
+          const report = await getReport(started.run_id);
+          if (!stillHere()) return;
+          setBatch({ ...base, phase: status.status, counts: status.counts, report });
+          return;
+        }
+        setBatch({ ...base, phase: status.status, counts: status.counts });
+      }
+    } catch (err) {
+      if (!stillHere()) return;
+      const { errors, skipped } = extractBatchError(err instanceof Error ? err.message : String(err));
+      setBatch((cur) => ({ ...(cur ?? empty), phase: "error", errors, skipped: [...notSaved, ...skipped] }));
+    }
+  }
+
+  async function onDownloadBatchReport(runId: number) {
+    setDownloadingReport(true);
+    setDownloadErrors(null);
+    try {
+      await downloadReportPdf(runId);
+    } catch (err) {
+      setDownloadErrors(extractErrors(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setDownloadingReport(false);
+    }
   }
 
   // Run a SAVED scenario's SAVED script, then poll the EXISTING run/report endpoints —
@@ -771,7 +934,7 @@ export default function FlowsPage() {
             <label className="block text-sm font-medium text-[#F8FAFC]">4. Possible test scenarios</label>
             <p className="mt-1 text-xs text-[#9CA3AF]">
               Paths through this flow worth testing, planned from its nodes and edges alone.
-              Preview only — nothing is saved or run.
+              Nothing is saved or run until you choose to.
             </p>
 
             <button
@@ -820,6 +983,33 @@ export default function FlowsPage() {
                     </p>
                   )}
 
+                  {bulkScenarios.length > 0 && (
+                    <BulkScenarioActions
+                      total={bulkScenarios.length}
+                      selected={bulkScenarios.filter((x) => selectedIds.has(x.id)).length}
+                      unsaved={bulkScenarios.filter((x) => !isSaved(x.id)).length}
+                      withScript={bulkScenarios.filter((x) => flowScripts[x.id]?.saved).length}
+                      unsavedEdits={bulkScenarios.filter((x) => flowScripts[x.id]?.saved && flowScripts[x.id]?.dirty).length}
+                      saving={bulkSaving}
+                      running={batch !== null && !["done", "error"].includes(batch.phase)}
+                      errors={bulkErrors}
+                      onToggleAll={(all) => setSelectedIds(all ? new Set(bulkScenarios.map((x) => x.id)) : new Set())}
+                      onSaveAll={onSaveAllScenarios}
+                      onRunSelected={() => onRunBatch("selected")}
+                      onRunAll={() => onRunBatch("all")}
+                    />
+                  )}
+
+                  {batch && (
+                    <BatchRunPanel
+                      batch={batch}
+                      downloading={downloadingReport}
+                      downloadErrors={downloadErrors}
+                      onDownload={onDownloadBatchReport}
+                      onClose={() => setBatch(null)}
+                    />
+                  )}
+
                   {scenarioPreview.interrupt_scenarios && (
                     <p className="mt-4 text-xs font-medium uppercase tracking-wide text-[#9CA3AF]">Normal scenarios</p>
                   )}
@@ -832,52 +1022,63 @@ export default function FlowsPage() {
                         const expanded = expandedScenarioId === s.id;
                         return (
                           <div key={s.id} className="rounded-lg border border-white/12 bg-black/30">
-                            <button
-                              onClick={() => setExpandedScenarioId(expanded ? null : s.id)}
-                              aria-expanded={expanded}
-                              className="w-full rounded-lg p-4 text-left transition hover:bg-white/5"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  {expanded ? (
-                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
-                                  ) : (
-                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
-                                  )}
-                                  <h3 className="truncate font-medium text-[#F8FAFC]">{s.name}</h3>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  {flowScripts[s.id] && <FlowScriptStatus work={flowScripts[s.id]} />}
-                                  <span className="rounded-full border border-white/15 px-2 py-0.5 text-[10px] uppercase tracking-wide text-[#9CA3AF]">
-                                    {s.category}
-                                  </span>
-                                </div>
-                              </div>
-                              <p className="mt-1 pl-5 text-xs text-[#9CA3AF]">
-                                {s.path_length} node{s.path_length === 1 ? "" : "s"}
-                                {" · "}
-                                <span className={s.contains_retry ? "text-amber-300" : undefined}>
-                                  Retry: {s.contains_retry ? "Yes" : "No"}
-                                </span>
-                                {" · "}
-                                Terminal:{" "}
-                                {s.covered_terminals.length > 0
-                                  ? s.covered_terminals.map(label).join(", ")
-                                  : "none reached"}
-                              </p>
-                              {!expanded && (
-                                <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 pl-5 text-sm text-[#D1D5DB]">
-                                  {s.path.map((id, i) => (
-                                    <span key={i} className="inline-flex items-center gap-1.5">
-                                      {i > 0 && (
-                                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
-                                      )}
-                                      {label(id)}
+                            <div className="flex items-start">
+                              <SelectBox
+                                checked={selectedIds.has(s.id)}
+                                name={s.name}
+                                onChange={() => toggleSelected(s.id)}
+                              />
+                              <button
+                                onClick={() => setExpandedScenarioId(expanded ? null : s.id)}
+                                aria-expanded={expanded}
+                                className="min-w-0 flex-1 rounded-lg p-4 pl-2 text-left transition hover:bg-white/5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    {expanded ? (
+                                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
+                                    ) : (
+                                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
+                                    )}
+                                    <h3 className="truncate font-medium text-[#F8FAFC]">{s.name}</h3>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    {flowScripts[s.id] ? (
+                                      <FlowScriptStatus work={flowScripts[s.id]} />
+                                    ) : (
+                                      savedPathIds.has(s.id) && <SavedNoScriptBadge />
+                                    )}
+                                    <span className="rounded-full border border-white/15 px-2 py-0.5 text-[10px] uppercase tracking-wide text-[#9CA3AF]">
+                                      {s.category}
                                     </span>
-                                  ))}
+                                  </div>
                                 </div>
-                              )}
-                            </button>
+                                <p className="mt-1 pl-5 text-xs text-[#9CA3AF]">
+                                  {s.path_length} node{s.path_length === 1 ? "" : "s"}
+                                  {" · "}
+                                  <span className={s.contains_retry ? "text-amber-300" : undefined}>
+                                    Retry: {s.contains_retry ? "Yes" : "No"}
+                                  </span>
+                                  {" · "}
+                                  Terminal:{" "}
+                                  {s.covered_terminals.length > 0
+                                    ? s.covered_terminals.map(label).join(", ")
+                                    : "none reached"}
+                                </p>
+                                {!expanded && (
+                                  <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 pl-5 text-sm text-[#D1D5DB]">
+                                    {s.path.map((id, i) => (
+                                      <span key={i} className="inline-flex items-center gap-1.5">
+                                        {i > 0 && (
+                                          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
+                                        )}
+                                        {label(id)}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </button>
+                            </div>
 
                             {expanded && (
                               <ol className="px-4 pb-4 pl-9">
@@ -1011,6 +1212,15 @@ export default function FlowsPage() {
                                 onCancelDelete={() => setConfirmDeleteScenarioId(null)}
                                 onDelete={() => onDeleteInterrupt(s.id)}
                                 hasScript={!!flowScripts[s.id]}
+                                selectBox={
+                                  s.plannable ? (
+                                    <SelectBox
+                                      checked={selectedIds.has(s.id)}
+                                      name={s.name}
+                                      onChange={() => toggleSelected(s.id)}
+                                    />
+                                  ) : undefined
+                                }
                                 scriptPanel={
                                   <FlowScenarioScriptPanel
                                     label={label}
@@ -1262,6 +1472,7 @@ function InterruptScenarioCard({
   onCancelDelete,
   onDelete,
   hasScript,
+  selectBox,
   scriptPanel,
 }: {
   scenario: FlowInterruptScenario;
@@ -1277,6 +1488,8 @@ function InterruptScenarioCard({
   onCancelDelete: () => void;
   onDelete: () => void;
   hasScript: boolean;
+  // The bulk-selection checkbox, shown left of the header when the scenario can run.
+  selectBox?: React.ReactNode;
   scriptPanel: React.ReactNode;
 }) {
   const outcome = s.interrupt.outcome;
@@ -1292,32 +1505,39 @@ function InterruptScenarioCard({
   );
   return (
     <div className="rounded-lg border border-white/12 bg-black/30">
-      <button onClick={onToggle} aria-expanded={expanded} className="w-full rounded-lg p-4 text-left transition hover:bg-white/5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {expanded ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
-            )}
-            <Zap className="h-3.5 w-3.5 shrink-0 text-amber-300" strokeWidth={1.5} />
-            <h3 className="truncate font-medium text-[#F8FAFC]">{s.name}</h3>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {saved && (
-              <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                Saved
+      <div className="flex items-start">
+        {selectBox}
+        <button
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className={`min-w-0 flex-1 rounded-lg p-4 text-left transition hover:bg-white/5 ${selectBox ? "pl-2" : ""}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {expanded ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" strokeWidth={1.5} />
+              )}
+              <Zap className="h-3.5 w-3.5 shrink-0 text-amber-300" strokeWidth={1.5} />
+              <h3 className="truncate font-medium text-[#F8FAFC]">{s.name}</h3>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {saved && (
+                <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                  Saved
+                </span>
+              )}
+              <span className="rounded-full border border-amber-400/30 px-2 py-0.5 text-[10px] uppercase tracking-wide text-amber-300">
+                {outcome ? OUTCOME_LABELS[outcome] ?? outcome : "Not declared"}
               </span>
-            )}
-            <span className="rounded-full border border-amber-400/30 px-2 py-0.5 text-[10px] uppercase tracking-wide text-amber-300">
-              {outcome ? OUTCOME_LABELS[outcome] ?? outcome : "Not declared"}
-            </span>
+            </div>
           </div>
-        </div>
-        <p className="mt-1 pl-5 text-xs text-[#9CA3AF]">
-          {s.plannable ? <>Injected at: {label(s.placement.step ?? "")}</> : <>Not plannable: {s.reason}</>}
-        </p>
-      </button>
+          <p className="mt-1 pl-5 text-xs text-[#9CA3AF]">
+            {s.plannable ? <>Injected at: {label(s.placement.step ?? "")}</> : <>Not plannable: {s.reason}</>}
+          </p>
+        </button>
+      </div>
 
       {expanded && (
         <div className="border-t border-white/10 px-4 py-4 pl-9">
@@ -1871,6 +2091,237 @@ function FlowRunResult({ report }: { report: Report }) {
         </p>
       )}
       <TranscriptDetails messages={conv.messages} label="Transcript" />
+    </div>
+  );
+}
+
+// The bulk-selection checkbox at the left of a scenario card's header.
+function SelectBox({ checked, name, onChange }: { checked: boolean; name: string; onChange: () => void }) {
+  return (
+    <label className="flex shrink-0 cursor-pointer items-center self-stretch pl-4 pr-1">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onChange}
+        aria-label={`Select ${name}`}
+        className="h-4 w-4 cursor-pointer accent-emerald-400"
+      />
+    </label>
+  );
+}
+
+function SavedNoScriptBadge() {
+  return (
+    <span className="rounded-full border border-white/15 px-2 py-0.5 text-[10px] font-medium text-[#9CA3AF]">
+      Saved — no script
+    </span>
+  );
+}
+
+// Select all / Save all / Run selected / Run all, above the scenario lists.
+function BulkScenarioActions({
+  total,
+  selected,
+  unsaved,
+  withScript,
+  unsavedEdits,
+  saving,
+  running,
+  errors,
+  onToggleAll,
+  onSaveAll,
+  onRunSelected,
+  onRunAll,
+}: {
+  total: number;
+  selected: number;
+  unsaved: number;
+  withScript: number;
+  unsavedEdits: number;
+  saving: boolean;
+  running: boolean;
+  errors: string[] | null;
+  onToggleAll: (all: boolean) => void;
+  onSaveAll: () => void;
+  onRunSelected: () => void;
+  onRunAll: () => void;
+}) {
+  const allSelected = selected === total;
+  const button =
+    "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50";
+  return (
+    <div className="mt-4 rounded-lg border border-white/12 bg-black/30 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-[#F8FAFC]">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            ref={(el) => {
+              if (el) el.indeterminate = selected > 0 && !allSelected;
+            }}
+            onChange={() => onToggleAll(!allSelected)}
+            aria-label="Select all scenarios"
+            className="h-4 w-4 cursor-pointer accent-emerald-400"
+          />
+          Select all
+          <span className="text-xs text-[#9CA3AF]">
+            {selected} of {total} selected · {withScript} with a saved script
+          </span>
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={onSaveAll}
+            disabled={saving || unsaved === 0}
+            className={`${button} border-white/20 bg-white/8 text-[#F8FAFC] hover:bg-white/15`}
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} /> : <Save className="h-3.5 w-3.5" strokeWidth={1.5} />}
+            {unsaved === 0 ? "All scenarios saved" : `Save all scenarios (${unsaved})`}
+          </button>
+          <button
+            onClick={onRunSelected}
+            disabled={running || selected === 0}
+            className={`${button} border-white/20 bg-white/8 text-[#F8FAFC] hover:bg-white/15`}
+          >
+            <ListChecks className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Run selected ({selected})
+          </button>
+          <button
+            onClick={onRunAll}
+            disabled={running}
+            className={`${button} border-emerald-400/40 bg-emerald-400/15 text-emerald-200 hover:bg-emerald-400/25`}
+          >
+            {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} /> : <PlayCircle className="h-3.5 w-3.5" strokeWidth={1.5} />}
+            Run all
+          </button>
+        </div>
+      </div>
+      <p className="mt-2 text-xs text-[#9CA3AF]">
+        Runs place one call per scenario, all in one run with one report. Each call uses the scenario&apos;s saved
+        script; a scenario without one is skipped and listed with the reason.
+        {unsavedEdits > 0 &&
+          ` ${unsavedEdits} scenario${unsavedEdits === 1 ? " has" : "s have"} unsaved script edits — the saved version is what runs.`}
+      </p>
+      {errors && <ScriptErrors title="Could not save the scenarios" errors={errors} />}
+    </div>
+  );
+}
+
+const BATCH_PHASE_TEXT: Record<FlowBatchState["phase"], string> = {
+  starting: "Starting the run…",
+  queued: "Queued — waiting for the worker…",
+  running: "Running the calls…",
+  done: "Finished",
+  error: "Finished with errors",
+};
+
+// Progress, every call's result, the skipped scenarios and the report download for
+// one "Run selected" / "Run all".
+function BatchRunPanel({
+  batch,
+  downloading,
+  downloadErrors,
+  onDownload,
+  onClose,
+}: {
+  batch: FlowBatchState;
+  downloading: boolean;
+  downloadErrors: string[] | null;
+  onDownload: (runId: number) => void;
+  onClose: () => void;
+}) {
+  const inProgress = !["done", "error"].includes(batch.phase);
+  const total = batch.scenarios.length;
+  const judged = Math.min(batch.counts?.judged ?? 0, total);
+  const byTitle = new Map((batch.report?.conversations ?? []).map((c) => [c.scenario_title, c]));
+  const results = batch.scenarios.map((s) => ({ ...s, conv: byTitle.get(s.title) }));
+  const passed = results.filter((r) => r.conv?.verdict === "pass").length;
+  const failed = results.filter((r) => r.conv?.verdict === "fail").length;
+  const title = batch.mode === "all" ? "Run all scenarios" : "Run selected scenarios";
+
+  return (
+    <div className="mt-4 rounded-lg border border-white/12 bg-black/30 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {inProgress && <Loader2 className="h-4 w-4 animate-spin text-[#9CA3AF]" strokeWidth={1.5} />}
+          <h4 className="font-medium text-[#F8FAFC]">{title}</h4>
+          {batch.runId != null && <span className="text-xs text-[#9CA3AF]">Run #{batch.runId}</span>}
+        </div>
+        <div className="flex items-center gap-2">
+          {batch.report && batch.runId != null && (
+            <button
+              onClick={() => onDownload(batch.runId as number)}
+              disabled={downloading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-400/25 disabled:opacity-50"
+            >
+              {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} /> : <Download className="h-3.5 w-3.5" strokeWidth={1.5} />}
+              Download report (PDF)
+            </button>
+          )}
+          {!inProgress && (
+            <button onClick={onClose} className="text-xs text-[#9CA3AF] transition hover:text-white">
+              Dismiss
+            </button>
+          )}
+        </div>
+      </div>
+
+      <p className="mt-1 text-xs text-[#9CA3AF]">
+        {batch.phase === "error" && batch.runId == null ? "Not started" : BATCH_PHASE_TEXT[batch.phase]}
+        {total > 0 && ` · ${judged} of ${total} call${total === 1 ? "" : "s"} evaluated`}
+        {batch.report && ` · ${passed} passed · ${failed} failed`}
+        {typeof batch.report?.reliability_score === "number" && ` · reliability score ${batch.report.reliability_score}`}
+      </p>
+      {total > 0 && (
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+          <div
+            className="h-full rounded-full bg-emerald-400 transition-all"
+            style={{ width: `${batch.report ? 100 : Math.round((judged / total) * 100)}%` }}
+          />
+        </div>
+      )}
+
+      {batch.errors && <ScriptErrors title="Could not run the scenarios" errors={batch.errors} />}
+      {downloadErrors && <ScriptErrors title="Could not download the report" errors={downloadErrors} />}
+
+      {results.length > 0 && (
+        <ul className="mt-3 divide-y divide-white/10">
+          {results.map((r) => (
+            <li key={r.id} className="py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-sm text-[#F8FAFC]">{r.title.replace(/^Flow scenario: /, "")}</span>
+                <span
+                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+                    r.conv?.verdict === "pass"
+                      ? "border-emerald-400/40 text-emerald-300"
+                      : r.conv?.verdict === "fail"
+                        ? "border-rose-400/40 text-rose-300"
+                        : "border-white/15 text-[#9CA3AF]"
+                  }`}
+                >
+                  {r.conv?.verdict ?? (inProgress ? "pending" : "no result")}
+                  {r.conv?.severity ? ` · ${r.conv.severity}` : ""}
+                </span>
+              </div>
+              {r.conv?.explanation && <p className="mt-1 line-clamp-2 text-xs text-[#9CA3AF]">{r.conv.explanation}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {batch.skipped.length > 0 && (
+        <div className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+          <p className="font-medium">
+            Not run ({batch.skipped.length})
+          </p>
+          <ul className="mt-1 space-y-0.5">
+            {batch.skipped.map((s) => (
+              <li key={s.id}>
+                <span className="text-[#F8FAFC]">{s.name}</span> — {s.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
