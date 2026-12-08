@@ -612,7 +612,7 @@ export interface FlowInterruptScenario {
   reason?: string;
   interrupt: {
     id: string;
-    outcome: "goto" | "end" | "resume";
+    outcome?: "goto" | "end" | "resume"; // absent when the flow gives no `resume`
     target?: string;
     end_status?: string;
     when?: string;
