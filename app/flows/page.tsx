@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import EnvSwitcher from "../components/EnvSwitcher";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -26,7 +27,6 @@ import {
   ChevronDown,
   ArrowDown,
   Zap,
-  Download,
   ListChecks,
 } from "lucide-react";
 import {
@@ -44,10 +44,8 @@ import {
   deleteFlowScenario,
   runFlowScenario,
   runFlowScenarios,
-  downloadReportPdf,
   saveFlowScenariosById,
   FlowBatchRun,
-  RunCounts,
   FlowScenarioPreview,
   FlowScriptTurn,
   FlowInterruptScenario,
@@ -59,6 +57,9 @@ import {
   Report,
 } from "../lib/api";
 import { TranscriptDetails } from "../dashboard/page";
+import ReportPdfButton from "../components/ReportPdfButton";
+import SkippedScenarios from "../components/SkippedScenarios";
+import { flowReportHref, rememberSkipped, type SkippedScenario } from "../lib/flowRuns";
 
 // Upload -> parse -> store -> show the flow's structure, then plan its scenarios
 // (normal paths + interrupts), generate/edit/save each one's deterministic caller
@@ -102,18 +103,10 @@ interface FlowScenarioRun {
   report: Report | null;
 }
 
-// One "Run selected" / "Run all": every chosen scenario's call in ONE run and report.
-interface FlowBatchState {
-  mode: "selected" | "all";
-  // starting = the request is in flight; queued/running/done/error = the run's status.
-  phase: "starting" | "queued" | "running" | "done" | "error";
-  runId: number | null;
-  scenarios: FlowBatchRun["scenarios"];
-  skipped: FlowBatchRun["skipped"];
-  counts: RunCounts | null;
-  report: Report | null;
-  // Set when the batch could not be started at all.
-  errors: string[] | null;
+// A "Run selected" / "Run all" that could not start: why, and which scenarios it skipped.
+interface FlowBatchFailure {
+  errors: string[];
+  skipped: SkippedScenario[];
 }
 
 // A batch-run error body is {errors, skipped}; keep the skipped reasons too.
@@ -210,9 +203,12 @@ export default function FlowsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkErrors, setBulkErrors] = useState<string[] | null>(null);
-  const [batch, setBatch] = useState<FlowBatchState | null>(null);
-  const [downloadingReport, setDownloadingReport] = useState(false);
-  const [downloadErrors, setDownloadErrors] = useState<string[] | null>(null);
+  // A started batch opens its report on the dashboard, so only starting and a failure to
+  // start are shown here.
+  // What a starting batch is doing ("Preparing 3 scripts…"); null when none is starting.
+  const [batchStatus, setBatchStatus] = useState<string | null>(null);
+  const [batchFailure, setBatchFailure] = useState<FlowBatchFailure | null>(null);
+  const router = useRouter();
 
   const flowId = flow?.id ?? null;
   const loadedFlowIdRef = useRef<number | null>(null);
@@ -236,9 +232,8 @@ export default function FlowsPage() {
     setSelectedIds(new Set());
     setBulkSaving(false);
     setBulkErrors(null);
-    setBatch(null);
-    setDownloadingReport(false);
-    setDownloadErrors(null);
+    setBatchStatus(null);
+    setBatchFailure(null);
   }, [flowId]);
 
   // Stops any in-flight flow-scenario run polling once the page goes away.
@@ -504,66 +499,50 @@ export default function FlowsPage() {
     }
   }
 
-  // Run the ticked scenarios ("selected") or every saved one ("all") as ONE run, then
-  // poll it like any other run until it finishes and its report is ready.
+  // Run the ticked scenarios ("selected") or every previewed one ("all") as ONE run, then
+  // open its report on the dashboard (the same report chat-agent runs get), which follows
+  // the run until it finishes. The server first generates and saves a script for each
+  // chosen scenario that has none; saved scripts run as they are. Run all asks first, as
+  // it can mean many scripts and calls; leaving the page drops unsaved edits, so ask then too.
   async function onRunBatch(mode: "selected" | "all") {
     if (flowId == null) return;
     const requestFlowId = flowId;
-    const stillHere = () => loadedFlowIdRef.current === requestFlowId;
-    const name = (id: string) => bulkScenarios.find((s) => s.id === id)?.name ?? id;
+    const ids = bulkScenarios.map((s) => s.id).filter((id) => mode === "all" || selectedIds.has(id));
+    if (ids.length === 0) return;
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const toPrepare = ids.filter((id) => !flowScripts[id]?.saved).length;
+    const unsavedEdits = Object.values(flowScripts).filter((w) => w.dirty).length;
+    const warnings: string[] = [];
+    if (mode === "all") {
+      warnings.push(
+        `Run all ${plural(ids.length, "scenario")}: ` +
+          (toPrepare ? `${plural(toPrepare, "script")} will be generated first, then ` : "this ") +
+          `places ${plural(ids.length, "call")} to the agent.`
+      );
+    }
+    if (unsavedEdits > 0) {
+      warnings.push(
+        `${plural(unsavedEdits, "script")} ${unsavedEdits === 1 ? "has" : "have"} unsaved changes, which will be ` +
+          "lost when the report opens. The saved versions are what run."
+      );
+    }
+    if (warnings.length && !window.confirm(`${warnings.join("\n\n")}\n\nContinue?`)) return;
 
-    let ids: string[] | undefined;
-    let notSaved: FlowBatchRun["skipped"] = [];
-    if (mode === "selected") {
-      const chosen = bulkScenarios.map((s) => s.id).filter((id) => selectedIds.has(id));
-      ids = chosen.filter(isSaved);
-      notSaved = chosen
-        .filter((id) => !isSaved(id))
-        .map((id) => ({ id, name: name(id), reason: "Not saved — save it (and its script) before running." }));
-    }
-    const empty: FlowBatchState = {
-      mode, phase: "starting", runId: null, scenarios: [], skipped: notSaved, counts: null, report: null, errors: null,
-    };
-    setDownloadErrors(null);
-    if (ids && ids.length === 0) {
-      setBatch({ ...empty, phase: "error", errors: ["None of the selected scenarios is saved yet."] });
-      return;
-    }
-    setBatch(empty);
+    // The server names a scenario it could not prepare by id when it was never saved.
+    const named = (skipped: SkippedScenario[]) =>
+      skipped.map((s) => (s.name === s.id ? { ...s, name: bulkScenarios.find((b) => b.id === s.id)?.name ?? s.id } : s));
+    setBatchFailure(null);
+    setBatchStatus(toPrepare ? `Preparing ${plural(toPrepare, "script")}, then starting the calls…` : "Starting the calls…");
     try {
-      const started = await runFlowScenarios(requestFlowId, ids);
-      if (!stillHere()) return;
-      const base = { ...empty, runId: started.run_id, scenarios: started.scenarios, skipped: [...notSaved, ...started.skipped] };
-      setBatch({ ...base, phase: "queued" });
-      for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        if (!stillHere()) return;
-        const status = await getRun(started.run_id);
-        if (!stillHere()) return;
-        if (status.status === "done" || status.status === "error") {
-          const report = await getReport(started.run_id);
-          if (!stillHere()) return;
-          setBatch({ ...base, phase: status.status, counts: status.counts, report });
-          return;
-        }
-        setBatch({ ...base, phase: status.status, counts: status.counts });
-      }
+      const started = await runFlowScenarios(requestFlowId, ids, { prepare: true, testData: parseRecord(recordText) });
+      if (loadedFlowIdRef.current !== requestFlowId) return;
+      rememberSkipped(started.run_id, named(started.skipped));
+      router.push(flowReportHref(started.run_id, flow?.agent_id));
     } catch (err) {
-      if (!stillHere()) return;
+      if (loadedFlowIdRef.current !== requestFlowId) return;
       const { errors, skipped } = extractBatchError(err instanceof Error ? err.message : String(err));
-      setBatch((cur) => ({ ...(cur ?? empty), phase: "error", errors, skipped: [...notSaved, ...skipped] }));
-    }
-  }
-
-  async function onDownloadBatchReport(runId: number) {
-    setDownloadingReport(true);
-    setDownloadErrors(null);
-    try {
-      await downloadReportPdf(runId);
-    } catch (err) {
-      setDownloadErrors(extractErrors(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setDownloadingReport(false);
+      setBatchFailure({ errors, skipped: named(skipped) });
+      setBatchStatus(null);
     }
   }
 
@@ -991,7 +970,7 @@ export default function FlowsPage() {
                       withScript={bulkScenarios.filter((x) => flowScripts[x.id]?.saved).length}
                       unsavedEdits={bulkScenarios.filter((x) => flowScripts[x.id]?.saved && flowScripts[x.id]?.dirty).length}
                       saving={bulkSaving}
-                      running={batch !== null && !["done", "error"].includes(batch.phase)}
+                      status={batchStatus}
                       errors={bulkErrors}
                       onToggleAll={(all) => setSelectedIds(all ? new Set(bulkScenarios.map((x) => x.id)) : new Set())}
                       onSaveAll={onSaveAllScenarios}
@@ -1000,14 +979,8 @@ export default function FlowsPage() {
                     />
                   )}
 
-                  {batch && (
-                    <BatchRunPanel
-                      batch={batch}
-                      downloading={downloadingReport}
-                      downloadErrors={downloadErrors}
-                      onDownload={onDownloadBatchReport}
-                      onClose={() => setBatch(null)}
-                    />
+                  {batchFailure && (
+                    <BatchFailurePanel failure={batchFailure} onClose={() => setBatchFailure(null)} />
                   )}
 
                   {scenarioPreview.interrupt_scenarios && (
@@ -2064,16 +2037,30 @@ function FlowRunResult({ report }: { report: Report }) {
   }
   return (
     <div className="mt-6 rounded-lg border border-white/12 bg-black/30 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h4 className="font-medium text-[#F8FAFC]">Result</h4>
-        <span
-          className={`rounded-full border px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide ${
-            conv.verdict === "pass" ? "border-emerald-400/40 text-emerald-300" : "border-rose-400/40 text-rose-300"
-          }`}
-        >
-          {conv.verdict ?? "unjudged"}
-          {conv.severity ? ` · ${conv.severity}` : ""}
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h4 className="font-medium text-[#F8FAFC]">Result</h4>
+          <span
+            className={`rounded-full border px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide ${
+              conv.verdict === "pass" ? "border-emerald-400/40 text-emerald-300" : "border-rose-400/40 text-rose-300"
+            }`}
+          >
+            {conv.verdict ?? "unjudged"}
+            {conv.severity ? ` · ${conv.severity}` : ""}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <ReportPdfButton runId={report.run.id} />
+          <a
+            href={flowReportHref(report.run.id, report.run.agent_id)}
+            target="_blank"
+            rel="noopener"
+            className="inline-flex items-center gap-1.5 rounded-md border border-white/15 px-2.5 py-1 text-[#E5E7EB] transition hover:bg-white/5"
+          >
+            Open full report
+            <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </a>
+        </div>
       </div>
       {typeof report.reliability_score === "number" && (
         <p className="mt-1 text-xs text-[#9CA3AF]">Reliability score: {report.reliability_score}</p>
@@ -2126,7 +2113,7 @@ function BulkScenarioActions({
   withScript,
   unsavedEdits,
   saving,
-  running,
+  status,
   errors,
   onToggleAll,
   onSaveAll,
@@ -2139,7 +2126,8 @@ function BulkScenarioActions({
   withScript: number;
   unsavedEdits: number;
   saving: boolean;
-  running: boolean;
+  // Set while a run is being prepared / started: what it is doing.
+  status: string | null;
   errors: string[] | null;
   onToggleAll: (all: boolean) => void;
   onSaveAll: () => void;
@@ -2147,6 +2135,7 @@ function BulkScenarioActions({
   onRunAll: () => void;
 }) {
   const allSelected = selected === total;
+  const running = status !== null;
   const button =
     "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50";
   return (
@@ -2196,132 +2185,35 @@ function BulkScenarioActions({
         </div>
       </div>
       <p className="mt-2 text-xs text-[#9CA3AF]">
-        Runs place one call per scenario, all in one run with one report. Each call uses the scenario&apos;s saved
-        script; a scenario without one is skipped and listed with the reason.
+        Runs place one call per scenario, all in one run, and open its report — passed, failed and why — which you
+        can download as a PDF. A scenario without a saved script gets one generated and saved first; saved scripts
+        run as they are.
         {unsavedEdits > 0 &&
           ` ${unsavedEdits} scenario${unsavedEdits === 1 ? " has" : "s have"} unsaved script edits — the saved version is what runs.`}
       </p>
+      {status && (
+        <p className="mt-2 flex items-center gap-1.5 text-xs text-[#D1D5DB]">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+          {status}
+        </p>
+      )}
       {errors && <ScriptErrors title="Could not save the scenarios" errors={errors} />}
     </div>
   );
 }
 
-const BATCH_PHASE_TEXT: Record<FlowBatchState["phase"], string> = {
-  starting: "Starting the run…",
-  queued: "Queued — waiting for the worker…",
-  running: "Running the calls…",
-  done: "Finished",
-  error: "Finished with errors",
-};
-
-// Progress, every call's result, the skipped scenarios and the report download for
-// one "Run selected" / "Run all".
-function BatchRunPanel({
-  batch,
-  downloading,
-  downloadErrors,
-  onDownload,
-  onClose,
-}: {
-  batch: FlowBatchState;
-  downloading: boolean;
-  downloadErrors: string[] | null;
-  onDownload: (runId: number) => void;
-  onClose: () => void;
-}) {
-  const inProgress = !["done", "error"].includes(batch.phase);
-  const total = batch.scenarios.length;
-  const judged = Math.min(batch.counts?.judged ?? 0, total);
-  const byTitle = new Map((batch.report?.conversations ?? []).map((c) => [c.scenario_title, c]));
-  const results = batch.scenarios.map((s) => ({ ...s, conv: byTitle.get(s.title) }));
-  const passed = results.filter((r) => r.conv?.verdict === "pass").length;
-  const failed = results.filter((r) => r.conv?.verdict === "fail").length;
-  const title = batch.mode === "all" ? "Run all scenarios" : "Run selected scenarios";
-
+// Why a "Run selected" / "Run all" did not start, and which scenarios it could not run.
+function BatchFailurePanel({ failure, onClose }: { failure: FlowBatchFailure; onClose: () => void }) {
   return (
     <div className="mt-4 rounded-lg border border-white/12 bg-black/30 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          {inProgress && <Loader2 className="h-4 w-4 animate-spin text-[#9CA3AF]" strokeWidth={1.5} />}
-          <h4 className="font-medium text-[#F8FAFC]">{title}</h4>
-          {batch.runId != null && <span className="text-xs text-[#9CA3AF]">Run #{batch.runId}</span>}
-        </div>
-        <div className="flex items-center gap-2">
-          {batch.report && batch.runId != null && (
-            <button
-              onClick={() => onDownload(batch.runId as number)}
-              disabled={downloading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-400/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-400/25 disabled:opacity-50"
-            >
-              {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} /> : <Download className="h-3.5 w-3.5" strokeWidth={1.5} />}
-              Download report (PDF)
-            </button>
-          )}
-          {!inProgress && (
-            <button onClick={onClose} className="text-xs text-[#9CA3AF] transition hover:text-white">
-              Dismiss
-            </button>
-          )}
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="font-medium text-[#F8FAFC]">The run did not start</h4>
+        <button onClick={onClose} className="text-xs text-[#9CA3AF] transition hover:text-white">
+          Dismiss
+        </button>
       </div>
-
-      <p className="mt-1 text-xs text-[#9CA3AF]">
-        {batch.phase === "error" && batch.runId == null ? "Not started" : BATCH_PHASE_TEXT[batch.phase]}
-        {total > 0 && ` · ${judged} of ${total} call${total === 1 ? "" : "s"} evaluated`}
-        {batch.report && ` · ${passed} passed · ${failed} failed`}
-        {typeof batch.report?.reliability_score === "number" && ` · reliability score ${batch.report.reliability_score}`}
-      </p>
-      {total > 0 && (
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-          <div
-            className="h-full rounded-full bg-emerald-400 transition-all"
-            style={{ width: `${batch.report ? 100 : Math.round((judged / total) * 100)}%` }}
-          />
-        </div>
-      )}
-
-      {batch.errors && <ScriptErrors title="Could not run the scenarios" errors={batch.errors} />}
-      {downloadErrors && <ScriptErrors title="Could not download the report" errors={downloadErrors} />}
-
-      {results.length > 0 && (
-        <ul className="mt-3 divide-y divide-white/10">
-          {results.map((r) => (
-            <li key={r.id} className="py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-sm text-[#F8FAFC]">{r.title.replace(/^Flow scenario: /, "")}</span>
-                <span
-                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
-                    r.conv?.verdict === "pass"
-                      ? "border-emerald-400/40 text-emerald-300"
-                      : r.conv?.verdict === "fail"
-                        ? "border-rose-400/40 text-rose-300"
-                        : "border-white/15 text-[#9CA3AF]"
-                  }`}
-                >
-                  {r.conv?.verdict ?? (inProgress ? "pending" : "no result")}
-                  {r.conv?.severity ? ` · ${r.conv.severity}` : ""}
-                </span>
-              </div>
-              {r.conv?.explanation && <p className="mt-1 line-clamp-2 text-xs text-[#9CA3AF]">{r.conv.explanation}</p>}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {batch.skipped.length > 0 && (
-        <div className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
-          <p className="font-medium">
-            Not run ({batch.skipped.length})
-          </p>
-          <ul className="mt-1 space-y-0.5">
-            {batch.skipped.map((s) => (
-              <li key={s.id}>
-                <span className="text-[#F8FAFC]">{s.name}</span> — {s.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <ScriptErrors title="Could not run the scenarios" errors={failure.errors} />
+      <SkippedScenarios skipped={failure.skipped} />
     </div>
   );
 }

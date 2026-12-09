@@ -204,7 +204,7 @@ export interface RunGroupStatus {
 }
 
 export interface Report {
-  run: { id: number | string; status: string };
+  run: { id: number | string; status: string; agent_id?: number };
   reliability_score: number | null;
   breakdown: Breakdown | null;
   conversations: Conversation[];
@@ -744,16 +744,28 @@ export interface FlowBatchRun {
   flow_id: number;
   // Each scenario that runs, and the title its call has in the run's report.
   scenarios: { id: string; name: string; title: string }[];
-  // Chosen scenarios that could not run (e.g. no saved script), with the reason.
+  // Chosen scenarios that could not run (e.g. no script could be generated), with the reason.
   skipped: { id: string; name: string; reason: string }[];
+  // Scenarios whose script was generated and saved for this run (with `prepare`).
+  prepared?: string[];
 }
 
-// Run several SAVED flow scenarios as ONE run, so every call is in one report.
-// `scenarioIds` = the selected ones; omitted = every saved scenario of the flow.
-export function runFlowScenarios(flowId: number, scenarioIds?: string[]): Promise<FlowBatchRun> {
+// Run several flow scenarios as ONE run, so every call is in one report.
+// `scenarioIds` = the chosen ones; omitted = every saved scenario of the flow. With
+// `prepare`, a chosen scenario without a saved script first gets one generated and saved
+// (`testData` as for Generate); saved scripts are used as they are.
+export function runFlowScenarios(
+  flowId: number,
+  scenarioIds?: string[],
+  options?: { prepare?: boolean; testData?: Record<string, string> }
+): Promise<FlowBatchRun> {
   return req(`/flows/${flowId}/scenarios/run-batch`, {
     method: "POST",
-    body: JSON.stringify(scenarioIds ? { scenario_ids: scenarioIds } : {}),
+    body: JSON.stringify({
+      ...(scenarioIds ? { scenario_ids: scenarioIds } : {}),
+      ...(options?.prepare ? { prepare: true } : {}),
+      ...(options?.testData ? { test_data: options.testData } : {}),
+    }),
   });
 }
 
