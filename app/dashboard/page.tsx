@@ -3,10 +3,13 @@
 import Link from "next/link";
 import EnvSwitcher, { EnvBadge } from "../components/EnvSwitcher";
 import ReportPdfButton from "../components/ReportPdfButton";
+import SkippedScenarios from "../components/SkippedScenarios";
+import { readSkipped, type SkippedScenario } from "../lib/flowRuns";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
+  ArrowLeft,
   ShieldCheck,
   AlertTriangle,
   Wrench,
@@ -474,6 +477,9 @@ export default function DashboardPage() {
   const [report, setReport] = useState<Report | null>(null);
   // /dashboard?run=<id>: an imported real-call run being analysed (judged / total calls).
   const [analysis, setAnalysis] = useState<{ judged: number; total: number } | null>(null);
+  // /dashboard?run=<id>&from=flows: a flow-scenario run from the Flows page — its agent (for
+  // the way back) and the chosen scenarios it could not run.
+  const [flowRun, setFlowRun] = useState<{ agentId: string | null; skipped: SkippedScenario[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tickLabel, setTickLabel] = useState(0);
 
@@ -1121,10 +1127,15 @@ export default function DashboardPage() {
   // Deep link: /dashboard?run=<id> follows one run (e.g. real calls from /analyze) until it
   // finishes, then shows its report.
   useEffect(() => {
-    const raw = new URLSearchParams(window.location.search).get("run");
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("run");
     const runId = raw ? Number(raw) : NaN;
     if (!Number.isInteger(runId) || runId <= 0) return;
     let alive = true;
+    if (params.get("from") === "flows") {
+      setModality("voice");
+      setFlowRun({ agentId: params.get("agentId"), skipped: readSkipped(runId) });
+    }
     setStep("results");
     setReport(null);
     setAnalysis({ judged: 0, total: 0 });
@@ -1260,7 +1271,15 @@ export default function DashboardPage() {
           </Link>
 
           <div className="flex items-center gap-4">
-          {step === "results" ? (
+          {step === "results" && flowRun ? (
+            <Link
+              href={flowRun.agentId ? `/flows?agentId=${encodeURIComponent(flowRun.agentId)}` : "/flows"}
+              className="flex items-center gap-2 rounded-full border border-white/20 bg-white/4 px-5 py-2.5 text-sm font-medium text-[#F8FAFC] backdrop-blur-md transition-all duration-300 hover:border-white/40 hover:bg-white/12"
+            >
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
+              Back to Flow Testing
+            </Link>
+          ) : step === "results" ? (
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
@@ -2175,7 +2194,7 @@ export default function DashboardPage() {
               <div className="flex w-full max-w-lg flex-col items-center gap-4 rounded-xl border border-white/12 bg-white/2 p-12 text-center backdrop-blur-md">
                 <Loader2 className="h-8 w-8 animate-spin text-slate-300" />
                 <p className="font-heading text-lg text-[#F8FAFC]">
-                  {analysis ? "Analysing real calls…" : "Loading report…"}
+                  {!analysis ? "Loading report…" : flowRun ? "Running the flow scenarios…" : "Analysing real calls…"}
                 </p>
                 {analysis && (
                   <p className="text-sm text-[#9CA3AF]">
@@ -2184,6 +2203,7 @@ export default function DashboardPage() {
                       : "Starting…"}
                   </p>
                 )}
+                {flowRun && <SkippedScenarios skipped={flowRun.skipped} />}
               </div>
             </motion.section>
           )}
@@ -2210,6 +2230,11 @@ export default function DashboardPage() {
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs text-[#9CA3AF]">
                   Tested in <EnvBadge env={report.environment} />
                   {!report.is_demo && <ReportPdfButton runId={report.run.id} />}
+                </div>
+              )}
+              {flowRun && flowRun.skipped.length > 0 && (
+                <div className="mx-auto max-w-2xl">
+                  <SkippedScenarios skipped={flowRun.skipped} />
                 </div>
               )}
               {!!report.breakdown?.failure_groups?.length && (

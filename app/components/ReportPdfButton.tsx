@@ -4,7 +4,8 @@ import { useState } from "react";
 import { Download, Loader2 } from "lucide-react";
 import { downloadReportPdf } from "../lib/api";
 
-/** Downloads the run's report as the PDF saved in object storage when the run finished. */
+/** Downloads the run's report as a PDF: the copy kept in object storage, or one built from
+ *  the run's results (and then kept) when none was saved. */
 export default function ReportPdfButton({ runId }: { runId: number | string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -16,7 +17,13 @@ export default function ReportPdfButton({ runId }: { runId: number | string }) {
       await downloadReportPdf(runId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setError(msg.startsWith("404") ? "No PDF is saved for this run." : `PDF download failed (${msg}).`);
+      setError(
+        msg.startsWith("409")
+          ? "The report is ready once the run finishes."
+          : msg.startsWith("404")
+            ? "No report found for this run."
+            : `PDF download failed (${msg}).`
+      );
     } finally {
       setBusy(false);
     }

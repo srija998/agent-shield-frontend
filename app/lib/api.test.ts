@@ -94,6 +94,19 @@ describe("runFlowScenarios", () => {
     );
   });
 
+  it("asks the server to prepare missing scripts, with the test data", async () => {
+    setApiUrl("https://api.example.com");
+    const fetchMock = mockFetch(200, { run_id: 9, group_id: 1, flow_id: 3, scenarios: [], skipped: [], prepared: [] });
+
+    await runFlowScenarios(3, ["a"], { prepare: true, testData: { "user.first_name": "Daniel" } });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.example.com/flows/3/scenarios/run-batch",
+      expect.objectContaining({
+        body: JSON.stringify({ scenario_ids: ["a"], prepare: true, test_data: { "user.first_name": "Daniel" } }),
+      }),
+    );
+  });
+
   it("sends no ids to run every saved scenario", async () => {
     setApiUrl("https://api.example.com");
     const fetchMock = mockFetch(200, { run_id: 9, group_id: 1, flow_id: 3, scenarios: [], skipped: [] });
